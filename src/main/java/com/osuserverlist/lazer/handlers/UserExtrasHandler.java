@@ -86,7 +86,7 @@ public class UserExtrasHandler {
                 }
             }
             case "most_played" -> {
-                List<Map<String, Object>> rows = new ArrayList<>();
+                List<int[]> counts = new ArrayList<>();
                 String sql = "SELECT m.id, COUNT(*) AS c FROM scores s JOIN maps m ON m.md5 = s.map_md5 WHERE s.userid = ? "
                         + "GROUP BY m.id ORDER BY c DESC LIMIT ? OFFSET ?";
                 try (Connection conn = db.getConnection(); PreparedStatement st = conn.prepareStatement(sql)) {
@@ -95,20 +95,22 @@ public class UserExtrasHandler {
                     st.setInt(3, offset);
                     try (ResultSet rs = st.executeQuery()) {
                         while (rs.next()) {
-                            BeatmapRecord bm = db.findBeatmapById(rs.getInt(1));
-                            if (bm == null) continue;
-                            Map<String, Object> row = new LinkedHashMap<>();
-                            row.put("beatmap_id", bm.id);
-                            row.put("count", rs.getInt(2));
-                            row.put("beatmap", beatmapHandler.formatSingleBeatmapNoSet(bm));
-                            row.put("beatmapset", setOf(bm.setId));
-                            rows.add(row);
+                            counts.add(new int[]{rs.getInt(1), rs.getInt(2)});
                         }
                     }
                 } catch (SQLException e) {
                     logger.error("most_played failed: {}", e.getMessage());
                 }
-                out.addAll(rows);
+                for (int[] pair : counts) {
+                    BeatmapRecord bm = db.findBeatmapById(pair[0]);
+                    if (bm == null) continue;
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    row.put("beatmap_id", bm.id);
+                    row.put("count", pair[1]);
+                    row.put("beatmap", beatmapHandler.formatSingleBeatmapNoSet(bm));
+                    row.put("beatmapset", setOf(bm.setId));
+                    out.add(row);
+                }
             }
             case "ranked", "loved", "pending", "graveyard" -> {
                 String statuses = switch (type) {

@@ -44,18 +44,30 @@ public class MultiplayerHub {
 
     private final Map<String, ClientSession> sessions = new ConcurrentHashMap<>();
     private final Map<Integer, ClientSession> userSessions = new ConcurrentHashMap<>();
-    private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
+    private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "multiplayer-hub-scheduler");
+        t.setDaemon(true);
+        return t;
+    });
+
+    public void shutdown() {
+        scheduler.shutdownNow();
+    }
 
     public static class ClientSession {
         public final WsContext ws;
         public final int userId;
-        public boolean handshaken = false;
-        public boolean isMessagePack = true;
-        public long currentRoomId = 0;
+        public volatile boolean handshaken = false;
+        public volatile boolean isMessagePack = true;
+        public volatile long currentRoomId = 0;
 
         public ClientSession(WsContext ws, int userId) {
             this.ws = ws;
             this.userId = userId;
+        }
+
+        public synchronized void sendBinary(byte[] data) {
+            ws.send(ByteBuffer.wrap(data));
         }
     }
 
@@ -113,8 +125,8 @@ public class MultiplayerHub {
         ClientSession session = sessions.remove(ctx.sessionId());
         if (session != null) {
             if (session.userId > 0) {
-                userSessions.remove(session.userId);
-                if (session.currentRoomId > 0) {
+                boolean removed = userSessions.remove(session.userId, session);
+                if (removed && session.currentRoomId > 0) {
                     handleUserLeaveRoom(session.currentRoomId, session.userId);
                 }
                 logger.info("User {} disconnected from MultiplayerHub [{}]", session.userId, ctx.sessionId());
@@ -1064,7 +1076,7 @@ public class MultiplayerHub {
 
             packer.close();
             byte[] msg = encodeLengthPrefixed(baos.toByteArray());
-            session.ws.send(ByteBuffer.wrap(msg));
+            session.sendBinary(msg);
         } catch (Exception e) {
             logger.debug("Failed to send invocation {}: {}", target, e.getMessage());
         }
@@ -1086,7 +1098,7 @@ public class MultiplayerHub {
 
             packer.close();
             byte[] msg = encodeLengthPrefixed(baos.toByteArray());
-            session.ws.send(ByteBuffer.wrap(msg));
+            session.sendBinary(msg);
         } catch (Exception e) {
             logger.debug("Failed to send room completion: {}", e.getMessage());
         }
@@ -1365,7 +1377,7 @@ public class MultiplayerHub {
 
             packer.close();
             byte[] msg = encodeLengthPrefixed(baos.toByteArray());
-            session.ws.send(ByteBuffer.wrap(msg));
+            session.sendBinary(msg);
         } catch (Exception e) {
             logger.debug("Failed to send void completion: {}", e.getMessage());
         }
@@ -1385,7 +1397,7 @@ public class MultiplayerHub {
 
             packer.close();
             byte[] msg = encodeLengthPrefixed(baos.toByteArray());
-            session.ws.send(ByteBuffer.wrap(msg));
+            session.sendBinary(msg);
         } catch (Exception e) {
             logger.debug("Failed to send error completion: {}", e.getMessage());
         }
@@ -1399,7 +1411,7 @@ public class MultiplayerHub {
             packer.packInt(6); // Ping
             packer.close();
             byte[] msg = encodeLengthPrefixed(baos.toByteArray());
-            session.ws.send(ByteBuffer.wrap(msg));
+            session.sendBinary(msg);
         } catch (Exception e) {
             logger.debug("Failed to send ping: {}", e.getMessage());
         }

@@ -30,16 +30,28 @@ public class NotificationHub {
 
     private final Map<String, NotificationSession> sessions = new ConcurrentHashMap<>();
     private final Map<Integer, Set<NotificationSession>> userSessions = new ConcurrentHashMap<>();
-    private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
+    private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "notification-hub-scheduler");
+        t.setDaemon(true);
+        return t;
+    });
+
+    public void shutdown() {
+        scheduler.shutdownNow();
+    }
 
     public static class NotificationSession {
         public final WsContext ws;
         public final int userId;
-        public boolean listeningChat = true;
+        public volatile boolean listeningChat = true;
 
         public NotificationSession(WsContext ws, int userId) {
             this.ws = ws;
             this.userId = userId;
+        }
+
+        public synchronized void sendText(String text) {
+            ws.send(text);
         }
     }
 
@@ -166,17 +178,22 @@ public class NotificationHub {
             packet.put("event", event);
             packet.put("data", data);
             String json = mapper.writeValueAsString(packet);
-            session.ws.send(json);
+            session.sendText(json);
         } catch (Exception e) {
             logger.debug("Failed to send notification event {}: {}", event, e.getMessage());
             sessions.remove(session.ws.sessionId());
+            Set<NotificationSession> userSet = userSessions.get(session.userId);
+            if (userSet != null) {
+                userSet.remove(session);
+                if (userSet.isEmpty()) userSessions.remove(session.userId, userSet);
+            }
         }
     }
 
     private void broadcastPing() {
         for (NotificationSession s : sessions.values()) {
             try {
-                s.ws.send("{\"event\":\"ping\"}");
+                s.sendText("{\"event\":\"ping\"}");
             } catch (Exception ignored) {}
         }
     }

@@ -48,21 +48,33 @@ public class MetadataHub {
     public void setMultiplayerManager(com.osuserverlist.lazer.multiplayer.MultiplayerManager manager) {
         this.multiplayerManager = manager;
     }
-    private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
+    private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "metadata-hub-scheduler");
+        t.setDaemon(true);
+        return t;
+    });
+
+    public void shutdown() {
+        scheduler.shutdownNow();
+    }
 
     public static class ClientSession {
         public final WsContext ws;
         public final int userId;
-        public boolean handshaken = false;
-        public boolean isMessagePack = true;
-        public boolean watchingPresence = false;
+        public volatile boolean handshaken = false;
+        public volatile boolean isMessagePack = true;
+        public volatile boolean watchingPresence = false;
         /** Rooms this client asked to hear about (the daily challenge screen watches its own room). */
         public final java.util.Set<Long> watchedRooms = java.util.concurrent.ConcurrentHashMap.newKeySet();
-        public int currentStatus = 2; // 2 = UserStatus.Online
+        public volatile int currentStatus = 2; // 2 = UserStatus.Online
 
         public ClientSession(WsContext ws, int userId) {
             this.ws = ws;
             this.userId = userId;
+        }
+
+        public synchronized void sendBinary(byte[] data) {
+            ws.send(ByteBuffer.wrap(data));
         }
     }
 
@@ -411,7 +423,7 @@ public class MetadataHub {
             }
 
             packer.close();
-            session.ws.send(ByteBuffer.wrap(encodeLengthPrefixed(baos.toByteArray())));
+            session.sendBinary(encodeLengthPrefixed(baos.toByteArray()));
         } catch (Exception e) {
             logger.debug("Failed to send room stats completion: {}", e.getMessage());
         }
@@ -451,7 +463,7 @@ public class MetadataHub {
                 }
 
                 packer.close();
-                session.ws.send(ByteBuffer.wrap(encodeLengthPrefixed(baos.toByteArray())));
+                session.sendBinary(encodeLengthPrefixed(baos.toByteArray()));
             } catch (Exception e) {
                 logger.debug("Failed to send MultiplayerRoomScoreSet: {}", e.getMessage());
             }
@@ -486,7 +498,7 @@ public class MetadataHub {
             }
 
             packer.close();
-            session.ws.send(ByteBuffer.wrap(encodeLengthPrefixed(baos.toByteArray())));
+            session.sendBinary(encodeLengthPrefixed(baos.toByteArray()));
         } catch (Exception e) {
             logger.debug("Failed to send DailyChallengeUpdated: {}", e.getMessage());
         }
@@ -553,7 +565,7 @@ public class MetadataHub {
 
             packer.close();
             byte[] msg = encodeLengthPrefixed(baos.toByteArray());
-            session.ws.send(ByteBuffer.wrap(msg));
+            session.sendBinary(msg);
         } catch (Exception e) {
             logger.debug("Failed to send UserPresenceUpdated: {}", e.getMessage());
         }
@@ -588,7 +600,7 @@ public class MetadataHub {
 
             packer.close();
             byte[] msg = encodeLengthPrefixed(baos.toByteArray());
-            session.ws.send(ByteBuffer.wrap(msg));
+            session.sendBinary(msg);
         } catch (Exception e) {
             logger.debug("Failed to send FriendPresenceUpdated: {}", e.getMessage());
         }
@@ -614,7 +626,7 @@ public class MetadataHub {
 
             packer.close();
             byte[] msg = encodeLengthPrefixed(baos.toByteArray());
-            session.ws.send(ByteBuffer.wrap(msg));
+            session.sendBinary(msg);
         } catch (Exception e) {
             logger.debug("Failed to send BeatmapChanges completion: {}", e.getMessage());
         }
@@ -634,7 +646,7 @@ public class MetadataHub {
 
             packer.close();
             byte[] msg = encodeLengthPrefixed(baos.toByteArray());
-            session.ws.send(ByteBuffer.wrap(msg));
+            session.sendBinary(msg);
         } catch (Exception e) {
             logger.debug("Failed to send void completion: {}", e.getMessage());
         }
@@ -648,7 +660,7 @@ public class MetadataHub {
             packer.packInt(6); // Ping
             packer.close();
             byte[] msg = encodeLengthPrefixed(baos.toByteArray());
-            session.ws.send(ByteBuffer.wrap(msg));
+            session.sendBinary(msg);
         } catch (Exception e) {
             logger.debug("Failed to send ping: {}", e.getMessage());
         }

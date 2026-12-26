@@ -161,7 +161,9 @@ public final class ReplayStore {
         WRITER.execute(() -> {
             try {
                 Files.createDirectories(REPLAY_DIR);
-                byte[] osr = buildOsr(info, frames);
+                // Store bare LZMA frame stream so bancho.jar can serve it raw to osu!stable;
+                // ReplayStore.forDownload() wraps bare LZMA with an .osr header for lazer clients.
+                byte[] osr = compress(frameText(frames).getBytes(StandardCharsets.UTF_8));
                 Path tmp = REPLAY_DIR.resolve(info.scoreId() + ".osr.tmp");
                 Files.write(tmp, osr);
                 Files.move(tmp, replayPath(info.scoreId()), java.nio.file.StandardCopyOption.REPLACE_EXISTING);

@@ -88,8 +88,9 @@ public class BeatmapPackHandler {
     /** GET /beatmaps/packs/{tag} */
     public void handleGet(@NotNull Context ctx) {
         String tag = ctx.pathParam("tag");
+        Map<String, Object> pack;
+        List<Integer> setIds = new ArrayList<>();
         try (Connection conn = db.getConnection()) {
-            Map<String, Object> pack;
             try (PreparedStatement st = conn.prepareStatement("SELECT * FROM beatmap_packs WHERE tag = ?")) {
                 st.setString(1, tag);
                 try (ResultSet rs = st.executeQuery()) {
@@ -100,23 +101,24 @@ public class BeatmapPackHandler {
                     pack = packRow(rs);
                 }
             }
-            List<Map<String, Object>> sets = new ArrayList<>();
             try (PreparedStatement st = conn.prepareStatement("SELECT set_id FROM beatmap_pack_sets WHERE tag = ? ORDER BY set_id")) {
                 st.setString(1, tag);
                 try (ResultSet rs = st.executeQuery()) {
-                    while (rs.next()) {
-                        int setId = rs.getInt(1);
-                        List<BeatmapRecord> maps = db.findBeatmapsBySetId(setId);
-                        if (!maps.isEmpty()) sets.add(beatmapHandler.formatBeatmapset(setId, maps));
-                    }
+                    while (rs.next()) setIds.add(rs.getInt(1));
                 }
             }
-            pack.put("beatmapsets", sets);
-            ctx.json(pack);
         } catch (SQLException e) {
             logger.error("Pack get failed: {}", e.getMessage());
             ctx.status(500).json(Map.of("error", "Database error"));
+            return;
         }
+        List<Map<String, Object>> sets = new ArrayList<>();
+        for (int setId : setIds) {
+            List<BeatmapRecord> maps = db.findBeatmapsBySetId(setId);
+            if (!maps.isEmpty()) sets.add(beatmapHandler.formatBeatmapset(setId, maps));
+        }
+        pack.put("beatmapsets", sets);
+        ctx.json(pack);
     }
 
     /** GET /beatmaps/packs/{tag}/download -- redirects to the pack archive */

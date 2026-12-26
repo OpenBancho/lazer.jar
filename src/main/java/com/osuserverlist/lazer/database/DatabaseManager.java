@@ -26,14 +26,39 @@ public class DatabaseManager {
             .connectTimeout(java.time.Duration.ofMillis(1500))
             .build();
     private HikariDataSource dataSource;
+    private volatile redis.clients.jedis.JedisPool jedisPool;
     private ServerConfig config;
 
     // Fast in-memory caches
-    private final java.util.Map<Integer, User> userIdCache = new java.util.concurrent.ConcurrentHashMap<>();
-    private final java.util.Map<String, User> userNameCache = new java.util.concurrent.ConcurrentHashMap<>();
     private final java.util.Map<Integer, BeatmapRecord> beatmapIdCache = new java.util.concurrent.ConcurrentHashMap<>();
     private final java.util.Map<String, BeatmapRecord> beatmapMd5Cache = new java.util.concurrent.ConcurrentHashMap<>();
     private final java.util.Map<Integer, List<BeatmapRecord>> beatmapSetCache = new java.util.concurrent.ConcurrentHashMap<>();
+
+    public void setJedisPool(redis.clients.jedis.JedisPool jedisPool) {
+        this.jedisPool = jedisPool;
+    }
+
+    private void syncLeaderboardRedis(int userId, int mode, int pp) {
+        if (jedisPool == null) return;
+        User u = findUserById(userId);
+        if (u == null || (u.privileges & 1) == 0) return;
+        try (redis.clients.jedis.Jedis jedis = jedisPool.getResource()) {
+            jedis.zadd("bjar:leaderboard:" + mode, pp, String.valueOf(userId));
+        } catch (Exception e) {
+            logger.warn("Failed to sync Redis leaderboard for user {} mode {}: {}", userId, mode, e.getMessage());
+        }
+    }
+
+    private static String sanitizeUtf8mb3(String s, int maxLen) {
+        if (s == null) return "";
+        StringBuilder sb = new StringBuilder(Math.min(s.length(), maxLen));
+        for (int i = 0; i < s.length() && sb.length() < maxLen; ) {
+            int cp = s.codePointAt(i);
+            i += Character.charCount(cp);
+            if (cp <= 0xFFFF) sb.append((char) cp);
+        }
+        return sb.toString();
+    }
 
     public void init(ServerConfig config) {
         this.config = config;
@@ -62,6 +87,7 @@ public class DatabaseManager {
             ensureScorePinsTable();
         } catch (Exception e) {
             logger.error("Failed to connect to MySQL database: {}", e.getMessage());
+            throw new IllegalStateException("Failed to initialize MySQL database", e);
         }
     }
 
@@ -69,7 +95,7 @@ public class DatabaseManager {
         try (Connection conn = getConnection();
              Statement stmt = conn.createStatement()) {
             DatabaseMetaData meta = conn.getMetaData();
-            try (ResultSet rs = meta.getColumns(null, null, "scores", "lazer_score")) {
+            try (ResultSet rs = meta.getColumns(conn.getCatalog(), null, "scores", "lazer_score")) {
                 if (!rs.next()) {
                     logger.info("Adding 'lazer_score' column to scores table...");
                     stmt.executeUpdate("ALTER TABLE scores ADD COLUMN lazer_score BIGINT NOT NULL DEFAULT 0");
@@ -91,8 +117,6 @@ public class DatabaseManager {
     public User findUserByName(String name) {
         if (name == null || name.isBlank()) return null;
         String safeName = name.toLowerCase().replaceAll(" ", "_");
-        User cached = userNameCache.get(safeName);
-        if (cached != null) return cached;
 
         String sql = "SELECT * FROM users WHERE name = ? OR safe_name = ? LIMIT 1";
         try (Connection conn = getConnection();
@@ -101,12 +125,7 @@ public class DatabaseManager {
             stmt.setString(2, safeName);
             try (ResultSet rs = stmt.executeQuery()) {
                 if (rs.next()) {
-                    User u = mapUser(rs);
-                    if (u != null) {
-                        userIdCache.put(u.id, u);
-                        userNameCache.put(safeName, u);
-                    }
-                    return u;
+                    return mapUser(rs);
                 }
             }
         } catch (SQLException e) {
@@ -117,8 +136,6 @@ public class DatabaseManager {
 
     public User findUserById(int id) {
         if (id <= 0) return null;
-        User cached = userIdCache.get(id);
-        if (cached != null) return cached;
 
         String sql = "SELECT * FROM users WHERE id = ? LIMIT 1";
         try (Connection conn = getConnection();
@@ -126,12 +143,7 @@ public class DatabaseManager {
             stmt.setInt(1, id);
             try (ResultSet rs = stmt.executeQuery()) {
                 if (rs.next()) {
-                    User u = mapUser(rs);
-                    if (u != null) {
-                        userIdCache.put(u.id, u);
-                        userNameCache.put(u.name.toLowerCase().replaceAll(" ", "_"), u);
-                    }
-                    return u;
+                    return mapUser(rs);
                 }
             }
         } catch (SQLException e) {
@@ -638,11 +650,11 @@ public class DatabaseManager {
             long setId = m.path("beatmapset_id").asLong();
             int status = m.path("approved").asInt();
             String fileMd5 = m.path("file_md5").asText("");
-            String artist = m.path("artist").asText("");
-            String title = m.path("title").asText("");
-            String version = m.path("version").asText("");
-            String creator = m.path("creator").asText("");
-            String filename = artist + " - " + title + " [" + version + "].osu";
+            String artist = sanitizeUtf8mb3(m.path("artist").asText(""), 128);
+            String title = sanitizeUtf8mb3(m.path("title").asText(""), 128);
+            String version = sanitizeUtf8mb3(m.path("version").asText(""), 128);
+            String creator = sanitizeUtf8mb3(m.path("creator").asText(""), 19);
+            String filename = sanitizeUtf8mb3(artist + " - " + title + " [" + version + "].osu", 256);
             int totalLength = m.path("total_length").asInt();
             int maxCombo = m.path("max_combo").asInt(0);
             int mode = m.path("mode").asInt(0);
@@ -980,7 +992,7 @@ public class DatabaseManager {
                 try (PreparedStatement stmt = conn.prepareStatement(insertSql, Statement.RETURN_GENERATED_KEYS)) {
                     stmt.setInt(1, userId);
                     stmt.setString(2, mapMd5);
-                    stmt.setLong(3, classicScore);
+                    stmt.setLong(3, Math.min(classicScore, Integer.MAX_VALUE));
                     stmt.setLong(4, totalScore);
                     stmt.setFloat(5, pp);
                     stmt.setFloat(6, accuracy);
@@ -1063,9 +1075,9 @@ public class DatabaseManager {
                     }
                 }
 
-                // Weighted PP calculation if ranked map
+                // Weighted PP calculation if ranked or approved map
                 int calculatedUserPp = currentPp;
-                if (passed && mapStatus > 0 && isPersonalBest) {
+                if (passed && (mapStatus == 1 || mapStatus == 2) && isPersonalBest) {
                     String ppSql = """
                             SELECT SUM(pp * POW(0.95, rn - 1)) AS weighted_pp
                             FROM (
@@ -1074,7 +1086,7 @@ public class DatabaseManager {
                                     SELECT MAX(s.pp) AS pp
                                     FROM scores s
                                     JOIN maps m ON s.map_md5 = m.md5
-                                    WHERE s.userid = ? AND s.mode = ? AND m.status >= 1 AND s.status = 2
+                                    WHERE s.userid = ? AND s.mode = ? AND m.status IN (1, 2) AND s.status = 2
                                     GROUP BY s.map_md5
                                 ) best_scores
                             ) ranked
@@ -1163,8 +1175,8 @@ public class DatabaseManager {
                     String rankSql = "SELECT COUNT(*) + 1 AS pos FROM scores WHERE map_md5 = ? AND mode = ? AND status = 2 AND score > ?";
                     try (PreparedStatement stmt = conn.prepareStatement(rankSql)) {
                         stmt.setString(1, mapMd5);
-                        stmt.setInt(2, rulesetId);
-                        stmt.setLong(3, classicScore);
+                        stmt.setInt(2, effectiveMode);
+                        stmt.setLong(3, Math.min(classicScore, Integer.MAX_VALUE));
                         try (ResultSet rs = stmt.executeQuery()) {
                             if (rs.next()) {
                                 position = rs.getInt("pos");
@@ -1174,6 +1186,10 @@ public class DatabaseManager {
                 }
 
                 conn.commit();
+
+                if (passed && (mapStatus == 1 || mapStatus == 2) && isPersonalBest) {
+                    syncLeaderboardRedis(userId, effectiveMode, calculatedUserPp);
+                }
 
                 // Prepare return score record
                 ScoreRecord sc = new ScoreRecord();
@@ -1194,7 +1210,7 @@ public class DatabaseManager {
                 sc.nkatu = nkatu;
                 sc.grade = rank;
                 sc.status = newStatus;
-                sc.mode = rulesetId;
+                sc.mode = effectiveMode;
                 sc.playTimeEpochSec = System.currentTimeMillis() / 1000;
                 sc.timeElapsed = timeElapsed;
                 sc.perfect = isPerfect;
@@ -1679,9 +1695,6 @@ public class DatabaseManager {
             return false;
         }
 
-        userIdCache.remove(userId);
-        if (user.safeName != null) userNameCache.remove(user.safeName);
-        if (user.name != null) userNameCache.remove(user.name.toLowerCase().replaceAll(" ", "_"));
         return true;
     }
 
@@ -1752,7 +1765,7 @@ public class DatabaseManager {
             // Tables created by earlier versions lack the columns used by the API-driven flow.
             for (String column : new String[] {"hint VARCHAR(512)", "source VARCHAR(64)"}) {
                 String name = column.substring(0, column.indexOf(' '));
-                try (ResultSet rs = conn.getMetaData().getColumns(null, null, "anticheat_flags", name)) {
+                try (ResultSet rs = conn.getMetaData().getColumns(conn.getCatalog(), null, "anticheat_flags", name)) {
                     if (!rs.next()) {
                         stmt.executeUpdate("ALTER TABLE anticheat_flags ADD COLUMN " + column);
                     }
@@ -1969,7 +1982,8 @@ public class DatabaseManager {
                 }
             }
 
-            recalculateWeightedPp(conn, userId, mode);
+            int newPp = recalculateWeightedPp(conn, userId, mode);
+            syncLeaderboardRedis(userId, mode, newPp);
             return true;
         } catch (SQLException e) {
             logger.error("Error hiding score {}: {}", scoreId, e.getMessage());
@@ -1977,7 +1991,7 @@ public class DatabaseManager {
         }
     }
 
-    private void recalculateWeightedPp(Connection conn, int userId, int mode) throws SQLException {
+    private int recalculateWeightedPp(Connection conn, int userId, int mode) throws SQLException {
         String ppSql = """
                 SELECT SUM(pp * POW(0.95, rn - 1)) AS weighted_pp
                 FROM (
@@ -1986,7 +2000,7 @@ public class DatabaseManager {
                         SELECT MAX(s.pp) AS pp
                         FROM scores s
                         JOIN maps m ON s.map_md5 = m.md5
-                        WHERE s.userid = ? AND s.mode = ? AND m.status >= 1 AND s.status = 2
+                        WHERE s.userid = ? AND s.mode = ? AND m.status IN (1, 2) AND s.status = 2
                         GROUP BY s.map_md5
                     ) best_scores
                 ) ranked
@@ -2008,6 +2022,7 @@ public class DatabaseManager {
             stmt.setInt(3, mode);
             stmt.executeUpdate();
         }
+        return weighted;
     }
 
     public boolean saveAnticheatFlag(int userId, String username, String code, String summary, String hint, String source) {

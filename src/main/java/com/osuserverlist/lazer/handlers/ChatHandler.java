@@ -287,7 +287,7 @@ public class ChatHandler implements Handler {
             ctx.status(401).json(Map.of("error", "Unauthorized"));
             return;
         }
-        if (channelId != 1 && channelId != 2) {
+        if (channelId != 1 && channelId != 2 && channelId <= 1000) {
             ctx.status(403).json(Map.of("error", "This channel cannot be joined"));
             return;
         }

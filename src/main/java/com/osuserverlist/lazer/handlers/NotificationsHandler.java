@@ -23,7 +23,9 @@ public class NotificationsHandler implements Handler {
         resp.put("notifications", Collections.emptyList());
         resp.put("unread_count", 0);
 
-        String scheme = ctx.scheme().equalsIgnoreCase("https") ? "wss" : "ws";
+        String proto = ctx.header("X-Forwarded-Proto");
+        String effectiveScheme = (proto != null && !proto.isBlank()) ? proto.split(",")[0].trim() : ctx.scheme();
+        String scheme = effectiveScheme.equalsIgnoreCase("https") ? "wss" : "ws";
         String host = ctx.host();
         String endpoint = scheme + "://" + host + "/notification-server";
         resp.put("notification_endpoint", endpoint);

@@ -416,25 +416,28 @@ public class DailyChallengeService {
                 row.put("ruleset_id", rs.getInt("ruleset_id"));
                 row.put("required_mods", parseMods(rs.getString("required_mods")));
                 row.put("allowed_mods", parseMods(rs.getString("allowed_mods")));
-
-                var bm = db.findBeatmapById(beatmapId);
-
-                if (bm != null) {
-                    row.put("set_id", bm.setId);
-                    row.put("artist", bm.artist);
-                    row.put("title", bm.title);
-                    row.put("version", bm.version);
-                    row.put("creator", bm.creator);
-                    row.put("stars", (double) bm.diff);
-                    row.put("length", bm.totalLength);
-                }
-
                 out.add(row);
             }
         } catch (SQLException e) {
-            logger.error("Could not read the daily challenge schedule: {}", e.getMessage());
+            logger.error("Could not read daily challenge schedule: {}", e.getMessage());
             ctx.status(500).json(Map.of("error", "Database error"));
             return;
+        }
+
+        // Look up beatmaps after closing the DB connection so we never hold a pool slot during nested queries/HTTP.
+        for (Map<String, Object> row : out) {
+            int beatmapId = (int) row.get("beatmap_id");
+            var bm = db.findBeatmapById(beatmapId);
+
+            if (bm != null) {
+                row.put("set_id", bm.setId);
+                row.put("artist", bm.artist);
+                row.put("title", bm.title);
+                row.put("version", bm.version);
+                row.put("creator", bm.creator);
+                row.put("stars", (double) bm.diff);
+                row.put("length", bm.totalLength);
+            }
         }
 
         Room live = roomId >= 0 ? multiplayerManager.getRoom(roomId) : null;

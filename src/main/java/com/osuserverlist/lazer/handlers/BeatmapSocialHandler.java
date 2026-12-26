@@ -222,12 +222,12 @@ public class BeatmapSocialHandler {
             return;
         }
         boolean vote = "PUT".equalsIgnoreCase(ctx.method().name());
+        var beatmap = db.findBeatmapById(beatmapId);
+        if (beatmap == null) {
+            ctx.status(404).json(Map.of("error", "Beatmap not found"));
+            return;
+        }
         try (Connection conn = db.getConnection()) {
-            var beatmap = db.findBeatmapById(beatmapId);
-            if (beatmap == null) {
-                ctx.status(404).json(Map.of("error", "Beatmap not found"));
-                return;
-            }
             if (vote) {
                 // Only players with a clear (not F/D) play on the map may vote
                 boolean played;

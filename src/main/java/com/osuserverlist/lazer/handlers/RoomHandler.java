@@ -614,11 +614,13 @@ public class RoomHandler implements Handler {
                 modsList
         );
 
-        if (sim.valid) {
-            accuracy = sim.accuracy;
-            rank = sim.grade;
-            pp = sim.pp;
+        if (!sim.valid) {
+            ctx.status(400).json(Map.of("error", "Invalid score submission"));
+            return;
         }
+        accuracy = sim.accuracy;
+        rank = sim.grade;
+        pp = sim.pp;
 
         DatabaseManager.ScoreSubmitResult submitResult = databaseManager.submitScore(
                 user.id,
@@ -639,7 +641,12 @@ public class RoomHandler implements Handler {
                 modsList
         );
 
-        long scoreId = (submitResult != null && submitResult.score != null) ? submitResult.score.id : System.currentTimeMillis();
+        if (submitResult == null || submitResult.score == null) {
+            ctx.status(500).json(Map.of("error", "Failed to save score"));
+            return;
+        }
+
+        long scoreId = submitResult.score.id;
 
         Map<String, Object> scoreMap = new LinkedHashMap<>();
         scoreMap.put("id", scoreId);

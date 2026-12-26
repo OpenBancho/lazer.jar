@@ -66,7 +66,7 @@ public class PerformanceCalculator {
             long totalScore,
             List<?> apiMods
     ) {
-        if (!com.osuserverlist.lazer.handlers.UserResponseBuilder.isScoreRankedForPp(null, modsBitmask, rulesetId)) {
+        if (!com.osuserverlist.lazer.handlers.UserResponseBuilder.isScoreRankedForPp(apiMods, modsBitmask, rulesetId)) {
             return 0.0f;
         }
 
@@ -79,12 +79,12 @@ public class PerformanceCalculator {
             return fallbackPp(fallbackDiff, totalScore);
         }
 
-        try {
-            Beatmap beatmap = Beatmap.fromBytes(mapBytes);
-            int baseRuleset = rulesetId % 4;
-            Ruleset ruleset = Ruleset.fromId(baseRuleset);
-            var ppCalc = PerformanceCalculatorFactory.create(ruleset);
-            var diffCalc = DifficultyCalculatorFactory.create(ruleset, beatmap);
+        int baseRuleset = rulesetId % 4;
+        try (Beatmap beatmap = Beatmap.fromBytes(mapBytes);
+             Ruleset ruleset = Ruleset.fromId(baseRuleset);
+             var ppCalc = PerformanceCalculatorFactory.create(ruleset);
+             var diffCalc = DifficultyCalculatorFactory.create(ruleset, beatmap);
+             ModsCollection mods = buildMods(modsBitmask, apiMods)) {
 
             ScoreInfo scoreInfo = new ScoreInfo();
             // Accuracy: ensure between 0.0 and 1.0
@@ -98,12 +98,9 @@ public class PerformanceCalculator {
             scoreInfo.setCountPerfect(ngeki);
             scoreInfo.setCountGood(nkatu);
 
-            ModsCollection mods = buildMods(modsBitmask, apiMods);
-
             DifficultyAttributes diffAttr = diffCalc.calculate(mods);
             PerformanceAttributes perfAttr = ppCalc.calculate(ruleset, beatmap, mods, scoreInfo, diffAttr);
             double totalPp = perfAttr.getTotal();
-            beatmap.close();
 
             if (!Double.isNaN(totalPp) && !Double.isInfinite(totalPp) && totalPp > 0) {
                 return (float) totalPp;

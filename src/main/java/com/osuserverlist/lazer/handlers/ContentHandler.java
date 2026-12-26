@@ -409,20 +409,29 @@ public class ContentHandler {
             }
         }
         List<Map<String, Object>> users = new ArrayList<>();
-        for (int uid : userIds) {
-            User u = db.findUserById(uid);
-            if (u == null) continue;
-            Map<String, Object> um = new LinkedHashMap<>();
-            um.put("id", u.id);
-            um.put("username", u.name);
-            um.put("country_code", u.country != null && !u.country.isBlank() ? u.country.toUpperCase() : "XX");
-            um.put("avatar_url", UserResponseBuilder.getAvatarUrl(u.id, config));
-            um.put("is_active", true);
-            um.put("is_bot", false);
-            um.put("is_deleted", false);
-            um.put("is_online", false);
-            um.put("is_supporter", false);
-            users.add(um);
+        if (!userIds.isEmpty()) {
+            String in = String.join(",", Collections.nCopies(userIds.size(), "?"));
+            try (PreparedStatement st = conn.prepareStatement("SELECT id, name, country FROM users WHERE id IN (" + in + ")")) {
+                int i = 1;
+                for (int uid : userIds) st.setInt(i++, uid);
+                try (ResultSet rs = st.executeQuery()) {
+                    while (rs.next()) {
+                        int uid = rs.getInt("id");
+                        String country = rs.getString("country");
+                        Map<String, Object> um = new LinkedHashMap<>();
+                        um.put("id", uid);
+                        um.put("username", rs.getString("name"));
+                        um.put("country_code", country != null && !country.isBlank() ? country.toUpperCase() : "XX");
+                        um.put("avatar_url", UserResponseBuilder.getAvatarUrl(uid, config));
+                        um.put("is_active", true);
+                        um.put("is_bot", false);
+                        um.put("is_deleted", false);
+                        um.put("is_online", false);
+                        um.put("is_supporter", false);
+                        users.add(um);
+                    }
+                }
+            }
         }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("comments", comments);

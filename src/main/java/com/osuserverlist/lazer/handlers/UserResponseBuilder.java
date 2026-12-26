@@ -59,7 +59,7 @@ public class UserResponseBuilder {
         root.put("profile_hue", primaryColour == null ? null : hueOf(primaryColour));
 
         boolean isSupporter = user.donorEnd > (System.currentTimeMillis() / 1000);
-        boolean isAdmin = (user.privileges & 32) != 0;
+        boolean isAdmin = (user.privileges & ((1 << 12) | (1 << 13) | (1 << 14))) != 0;
 
         root.put("is_active", true);
         root.put("is_bot", false);

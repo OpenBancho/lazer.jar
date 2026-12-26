@@ -46,7 +46,15 @@ public class SpectatorHub {
     private final Map<Integer, Value> activeUserStates = new ConcurrentHashMap<>();
     private final Map<Integer, List<Value>> activeUserFrameBundles = new ConcurrentHashMap<>();
 
-    private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
+    private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "spectator-hub-scheduler");
+        t.setDaemon(true);
+        return t;
+    });
+
+    public void shutdown() {
+        scheduler.shutdownNow();
+    }
 
     /** The website's live spectator: gets every play session of the hub, see {@link WebSpectate}. */
     public final WebSpectate web;
@@ -55,8 +63,8 @@ public class SpectatorHub {
         public final WsContext ws;
         public final int userId;
         public final String sessionId;
-        public boolean handshaken = false;
-        public boolean isMessagePack = true;
+        public volatile boolean handshaken = false;
+        public volatile boolean isMessagePack = true;
 
         public ClientSession(WsContext ws, int userId) {
             this.ws = ws;
@@ -64,7 +72,7 @@ public class SpectatorHub {
             this.sessionId = ws.sessionId();
         }
 
-        public void sendBinary(byte[] data) {
+        public synchronized void sendBinary(byte[] data) {
             try {
                 ws.send(ByteBuffer.wrap(data));
             } catch (Exception e) {
@@ -159,8 +167,9 @@ public class SpectatorHub {
                 set.remove(session);
             }
 
-            // If the user was playing and disconnected abruptly, broadcast Quit
-            if (session.userId > 0 && activeUserStates.containsKey(session.userId)) {
+            // If the user was playing and has no remaining active session, broadcast Quit
+            Set<ClientSession> remaining = session.userId > 0 ? userSessions.get(session.userId) : null;
+            if (session.userId > 0 && (remaining == null || remaining.isEmpty()) && activeUserStates.containsKey(session.userId)) {
                 Value existingState = activeUserStates.remove(session.userId);
                 activeUserFrameBundles.remove(session.userId);
                 com.osuserverlist.lazer.replay.ReplayStore.end(session.userId);
@@ -387,7 +396,7 @@ public class SpectatorHub {
         Value finalStateValue = null;
 
         if ("EndPlaySessionV2".equalsIgnoreCase(target)) {
-            int finalStateInt = 2; // Passed default
+            int finalStateInt = 3; // Passed default (2 = Paused, 3 = Passed)
             if (argCount >= 2) {
                 unpacker.unpackValue(); // scoreToken
                 Value fVal = unpacker.unpackValue();

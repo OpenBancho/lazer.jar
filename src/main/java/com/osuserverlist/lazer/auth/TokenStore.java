@@ -72,6 +72,17 @@ public class TokenStore {
         return jedisPool;
     }
 
+    public void close() {
+        if (jedisPool != null) {
+            try {
+                jedisPool.close();
+            } catch (Exception e) {
+                logger.warn("Failed to close Redis pool cleanly: {}", e.getMessage());
+            }
+            jedisPool = null;
+        }
+    }
+
     /** Whether bancho.jar currently has a game-client session for this account. Redis being down counts as no. */
     public boolean isBanchoOnline(int userId) {
         if (jedisPool == null) return false;

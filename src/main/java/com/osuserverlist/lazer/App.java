@@ -38,6 +38,7 @@ public class App {
 
         TokenStore tokenStore = new TokenStore();
         tokenStore.init(config);
+        databaseManager.setJedisPool(tokenStore.getJedisPool());
 
         OnlineManager onlineManager = new OnlineManager(tokenStore, databaseManager);
 
@@ -86,6 +87,11 @@ public class App {
                         for (String origin : custom.split(",")) {
                             if (!origin.isBlank()) rule.allowHost(origin.trim());
                         }
+                    } else if ("DEV".equalsIgnoreCase(config.level)
+                            || config.domain.startsWith("localhost")
+                            || config.domain.startsWith("127.0.0.1")) {
+                        rule.allowHost("https://" + config.domain, "https://*." + config.domain,
+                                "http://localhost", "http://localhost:*", "http://127.0.0.1", "http://127.0.0.1:*");
                     } else {
                         rule.allowHost("https://" + config.domain, "https://*." + config.domain);
                     }
@@ -369,7 +375,12 @@ public class App {
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             logger.info("Shutting down lazer.jar...");
+            notificationHub.shutdown();
+            spectatorHub.shutdown();
+            metadataHub.shutdown();
+            multiplayerHub.shutdown();
             app.stop();
+            tokenStore.close();
             databaseManager.close();
         }));
 
