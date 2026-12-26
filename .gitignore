@@ -20,6 +20,7 @@
 
 # Runtime data & logs
 /data/
+/plugins/
 /logs/
 /*.log
 

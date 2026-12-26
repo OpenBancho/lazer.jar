@@ -11,14 +11,15 @@ import com.osuserverlist.lazer.handlers.beatmaps.*;
 import com.osuserverlist.lazer.handlers.rooms.*;
 import com.osuserverlist.lazer.handlers.chat.*;
 import com.osuserverlist.lazer.handlers.rankings.*;
-import com.osuserverlist.lazer.handlers.anticheat.*;
 import com.osuserverlist.lazer.handlers.system.*;
 import com.osuserverlist.lazer.online.OnlineManager;
+import com.osuserverlist.lazer.plugin.PluginHost;
 import io.github.cdimascio.dotenv.Dotenv;
 import io.javalin.Javalin;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -41,7 +42,8 @@ public class App {
         ServerConfig config = new ServerConfig(dotenv);
         com.osuserverlist.lazer.replay.ReplayStore.configure(config.replaysDir);
 
-        DatabaseManager databaseManager = new DatabaseManager();
+        PluginHost plugins = new PluginHost(config.strictClient);
+        DatabaseManager databaseManager = new DatabaseManager(plugins);
         databaseManager.init(config);
 
         TokenStore tokenStore = new TokenStore();
@@ -52,10 +54,14 @@ public class App {
 
         AuthService authService = new AuthService(databaseManager, tokenStore);
 
-        com.osuserverlist.lazer.telemetry.TelemetryManager telemetryManager = new com.osuserverlist.lazer.telemetry.TelemetryManager(config, databaseManager);
-        com.osuserverlist.lazer.anticheat.LoginTicketVerifier loginTicketVerifier =
-                new com.osuserverlist.lazer.anticheat.LoginTicketVerifier(config.acSigningPublicKey, config.strictClient);
-        OAuthHandler oauthHandler = new OAuthHandler(authService, telemetryManager, loginTicketVerifier);
+        // Before Javalin is created: it only takes routes while it is being created.
+        plugins.start(Path.of(dotenv.get("PLUGINS_DIR", "plugins")), dotenv::get, Map.of(
+                DatabaseManager.class, databaseManager,
+                TokenStore.class, tokenStore,
+                AuthService.class, authService,
+                ServerConfig.class, config));
+
+        OAuthHandler oauthHandler = new OAuthHandler(authService, plugins);
         MeHandler meHandler = new MeHandler(authService, databaseManager, config);
         UserHandler userHandler = new UserHandler(databaseManager, onlineManager, config);
         UserScoresHandler userScoresHandler = new UserScoresHandler(databaseManager, config);
@@ -65,11 +71,7 @@ public class App {
         MiscHandler miscHandler = new MiscHandler();
         com.osuserverlist.lazer.signalr.SpectatorHub spectatorHub = new com.osuserverlist.lazer.signalr.SpectatorHub(authService, databaseManager, onlineManager);
         ChatHandler chatHandler = new ChatHandler(authService, databaseManager, onlineManager, config, notificationHub);
-        AnticheatFlagHandler anticheatFlagHandler = new AnticheatFlagHandler(config, databaseManager);
-        com.osuserverlist.lazer.handlers.anticheat.AnticheatCommandHandler anticheatCommandHandler =
-                new com.osuserverlist.lazer.handlers.anticheat.AnticheatCommandHandler(config, databaseManager, anticheatFlagHandler, tokenStore.getJedisPool());
-        AnticheatVouchHandler anticheatVouchHandler = new AnticheatVouchHandler(authService, databaseManager, new com.osuserverlist.lazer.anticheat.AnticheatVouchClient(config));
-        SoloScoreHandler soloScoreHandler = new SoloScoreHandler(authService, databaseManager, config, spectatorHub, anticheatFlagHandler.signatureTracker());
+        SoloScoreHandler soloScoreHandler = new SoloScoreHandler(authService, databaseManager, config, spectatorHub);
         ProfileExtras profileExtras = new ProfileExtras(databaseManager, authService);
         BeatmapSocialHandler beatmapSocialHandler = new BeatmapSocialHandler(authService, databaseManager);
         ContentHandler contentHandler = new ContentHandler(authService, databaseManager, config);
@@ -186,14 +188,6 @@ public class App {
             javalinConfig.routes.get("/d/{id}", beatmapHandler::handleLegacyDownload);
             javalinConfig.routes.get("/web/osu-search.php", beatmapHandler::handleLegacySearch);
             javalinConfig.routes.get("/web/osu-search-set.php", beatmapHandler::handleLegacySearchSet);
-            javalinConfig.routes.post("/api/v2/anticheat/flag", anticheatFlagHandler::handleFlag);
-            javalinConfig.routes.post("/api/v2/anticheat/signature", anticheatFlagHandler::handleSignature);
-            javalinConfig.routes.post("/api/v2/anticheat/command", anticheatCommandHandler::handleCommand);
-            // Staff of this server vouch for a player the anti-cheat flagged (bearer token of a MODERATOR / ADMINISTRATOR / DEVELOPER).
-            javalinConfig.routes.get("/api/v2/anticheat/vouch/status", anticheatVouchHandler::handleStatus);
-            javalinConfig.routes.get("/api/v2/anticheat/vouches", anticheatVouchHandler::handleList);
-            javalinConfig.routes.post("/api/v2/anticheat/vouch", anticheatVouchHandler::handleVouch);
-            javalinConfig.routes.post("/api/v2/anticheat/vouch/revoke", anticheatVouchHandler::handleRevoke);
             javalinConfig.routes.post("/api/v2/beatmaps/{beatmap_id}/solo/scores", soloScoreHandler::handleCreateScoreToken);
             javalinConfig.routes.put("/api/v2/beatmaps/{beatmap_id}/solo/scores/{token}", soloScoreHandler::handleSubmitScore);
             javalinConfig.routes.post("/api/v2/beatmaps/{beatmap_id}/solo/scores/{token}", soloScoreHandler::handleSubmitScore);
@@ -379,6 +373,9 @@ public class App {
             javalinConfig.routes.get("/api/v1/banner/{file}", miscHandler);
             javalinConfig.routes.get("/a/{id}", miscHandler);
             javalinConfig.routes.get("/avatar/{id}", miscHandler);
+
+            // Last, so that a plugin can never take over a route of the server
+            plugins.registerRoutes(javalinConfig);
         });
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
@@ -388,6 +385,7 @@ public class App {
             metadataHub.shutdown();
             multiplayerHub.shutdown();
             app.stop();
+            plugins.stop();
             tokenStore.close();
             databaseManager.close();
         }));
@@ -398,6 +396,7 @@ public class App {
         multiplayerManager.setScoreSetListener(metadataHub::onRoomScoreSet);
         dailyChallengeService.start();
         app.start(config.port);
+        plugins.scheduleJobs();
         logger.info("lazer.jar started successfully on port {}", config.port);
     }
 }

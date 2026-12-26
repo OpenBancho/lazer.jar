@@ -54,6 +54,9 @@ dependencies {
     implementation("org.msgpack:msgpack-core:0.9.8")
     implementation("org.msgpack:jackson-dataformat-msgpack:0.9.8")
 
+    // Loads the jars of the plugins folder (see plugin/PluginHost)
+    implementation("org.pf4j:pf4j:3.13.0")
+
     testImplementation("org.junit.jupiter:junit-jupiter:$junitVersion")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
@@ -87,5 +90,13 @@ tasks.shadowJar {
         } catch (e: Exception) {
             println("Notice: could not copy to lazer.jar: ${e.message}")
         }
+    }
+}
+
+// What plugin authors compile against (see the OpenBancho/plugins repository)
+tasks.register<Jar>("pluginApiJar") {
+    archiveFileName.set("lazer-plugin-api.jar")
+    from(sourceSets.main.get().output) {
+        include("com/osuserverlist/lazer/plugin/api/**")
     }
 }

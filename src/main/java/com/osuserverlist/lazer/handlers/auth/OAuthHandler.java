@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.osuserverlist.lazer.auth.AuthService;
 import com.osuserverlist.lazer.auth.TokenStore;
+import com.osuserverlist.lazer.plugin.PluginHost;
+import com.osuserverlist.lazer.plugin.api.LoginEvent;
 import io.javalin.http.Context;
 import io.javalin.http.Handler;
 import org.jetbrains.annotations.NotNull;
@@ -22,14 +24,11 @@ public class OAuthHandler implements Handler {
             new com.osuserverlist.lazer.auth.RateLimiter(10, 15 * 60_000L);
 
     private final AuthService authService;
-    private final com.osuserverlist.lazer.telemetry.TelemetryManager telemetryManager;
-    private final com.osuserverlist.lazer.anticheat.LoginTicketVerifier ticketVerifier;
+    private final PluginHost plugins;
 
-    public OAuthHandler(AuthService authService, com.osuserverlist.lazer.telemetry.TelemetryManager telemetryManager,
-                        com.osuserverlist.lazer.anticheat.LoginTicketVerifier ticketVerifier) {
+    public OAuthHandler(AuthService authService, PluginHost plugins) {
         this.authService = authService;
-        this.telemetryManager = telemetryManager;
-        this.ticketVerifier = ticketVerifier;
+        this.plugins = plugins;
     }
 
     @Override
@@ -91,11 +90,10 @@ public class OAuthHandler implements Handler {
             return;
         }
 
-        if (ticketVerifier.isRequired()
-                && ("password".equalsIgnoreCase(grantType) || "refresh_token".equalsIgnoreCase(grantType))) {
-            String problem = ticketVerifier.check(acTicket, "password".equalsIgnoreCase(grantType) ? username : null);
+        if ("password".equalsIgnoreCase(grantType) || "refresh_token".equalsIgnoreCase(grantType)) {
+            String problem = plugins.clientProblem("password".equalsIgnoreCase(grantType) ? username : null, acTicket);
             if (problem != null) {
-                logger.warn("Login rejected (anti-cheat ticket: {}) grant={} user={} ip={}", problem, grantType, username, clientIp);
+                logger.warn("Login rejected (client check: {}) grant={} user={} ip={}", problem, grantType, username, clientIp);
                 sendError(ctx, 403, "anticheat_required",
                         "The anti-cheat is required to log in. Use the official client with anticheat.dll.",
                         "Anti-cheat required: use the official client with anticheat.dll.");
@@ -124,11 +122,9 @@ public class OAuthHandler implements Handler {
             }
             LOGIN_LIMIT.reset("user:" + limitUser);
 
-            if (telemetryManager != null) {
-                TokenStore.TokenData tokenData = authService.resolveToken(pair.accessToken);
-                if (tokenData != null) {
-                    telemetryManager.processTelemetryAsync(tokenData.userId, tokenData.username, clientIp, fingerprint);
-                }
+            TokenStore.TokenData tokenData = authService.resolveToken(pair.accessToken);
+            if (tokenData != null) {
+                plugins.loggedIn(new LoginEvent(tokenData.userId, tokenData.username, clientIp, fingerprint));
             }
 
             sendSuccess(ctx, pair);
@@ -154,11 +150,9 @@ public class OAuthHandler implements Handler {
                 return;
             }
 
-            if (telemetryManager != null) {
-                TokenStore.TokenData tokenData = authService.resolveToken(pair.accessToken);
-                if (tokenData != null) {
-                    telemetryManager.processTelemetryAsync(tokenData.userId, tokenData.username, clientIp, fingerprint);
-                }
+            TokenStore.TokenData tokenData = authService.resolveToken(pair.accessToken);
+            if (tokenData != null) {
+                plugins.loggedIn(new LoginEvent(tokenData.userId, tokenData.username, clientIp, fingerprint));
             }
 
             sendSuccess(ctx, pair);

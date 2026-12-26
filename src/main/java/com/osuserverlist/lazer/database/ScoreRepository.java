@@ -1,6 +1,6 @@
 package com.osuserverlist.lazer.database;
 
-import com.osuserverlist.lazer.anticheat.ScoreAntiCheat;
+import com.osuserverlist.lazer.plugin.api.ScoreAttempt;
 import com.osuserverlist.lazer.calculators.ScoreSimulator;
 import com.osuserverlist.lazer.handlers.users.UserResponseBuilder;
 import com.osuserverlist.lazer.models.BeatmapRecord;
@@ -234,24 +234,14 @@ public class ScoreRepository {
             beatmap = beatmaps.findBeatmapByMd5(beatmapHash);
         }
 
-        ScoreAntiCheat.ValidationResult validation = ScoreAntiCheat.validateScore(
-                userId,
-                beatmap,
-                effectiveMode,
-                totalScore,
-                totalScoreWithoutMods,
-                accuracy,
-                maxCombo,
-                pp,
-                passed,
-                modsBitmask,
-                n300, n100, n50, nmiss, ngeki, nkatu,
-                timeElapsed
-        );
+        String problem = db.plugins().scoreProblem(new ScoreAttempt(userId,
+                beatmap != null ? beatmap.maxCombo : 0, beatmap != null ? beatmap.totalLength : 0, effectiveMode,
+                totalScore, totalScoreWithoutMods, accuracy, maxCombo, pp, passed, modsBitmask,
+                n300, n100, n50, nmiss, ngeki, nkatu, timeElapsed));
 
-        if (!validation.isValid()) {
+        if (problem != null) {
             logger.warn("Rejecting impossible score in ScoreRepository for user {} on beatmap {}: {}",
-                    userId, beatmapId, validation.getReason());
+                    userId, beatmapId, problem);
             return null;
         }
 

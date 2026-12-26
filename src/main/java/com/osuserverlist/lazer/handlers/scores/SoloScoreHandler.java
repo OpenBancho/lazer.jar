@@ -6,7 +6,8 @@ import com.osuserverlist.lazer.handlers.beatmaps.BeatmapHandler;
 import com.osuserverlist.lazer.handlers.users.UserResponseBuilder;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.osuserverlist.lazer.anticheat.ScoreAntiCheat;
+import com.osuserverlist.lazer.plugin.api.ScoreAttempt;
+import com.osuserverlist.lazer.plugin.api.ScoreSavedEvent;
 import com.osuserverlist.lazer.auth.AuthService;
 import com.osuserverlist.lazer.auth.TokenStore;
 import com.osuserverlist.lazer.calculators.ScoreSimulator;
@@ -35,7 +36,6 @@ public class SoloScoreHandler {
     private final DatabaseManager databaseManager;
     private final ServerConfig config;
     private final com.osuserverlist.lazer.signalr.SpectatorHub spectatorHub;
-    private final com.osuserverlist.lazer.anticheat.ScoreSignatureTracker signatureTracker;
 
     public static class ScoreTokenInfo {
         public final long id;
@@ -63,13 +63,11 @@ public class SoloScoreHandler {
     private final Map<Long, ScoreTokenInfo> scoreTokens = new ConcurrentHashMap<>();
 
     public SoloScoreHandler(AuthService authService, DatabaseManager databaseManager, ServerConfig config,
-                            com.osuserverlist.lazer.signalr.SpectatorHub spectatorHub,
-                            com.osuserverlist.lazer.anticheat.ScoreSignatureTracker signatureTracker) {
+                            com.osuserverlist.lazer.signalr.SpectatorHub spectatorHub) {
         this.authService = authService;
         this.databaseManager = databaseManager;
         this.config = config;
         this.spectatorHub = spectatorHub;
-        this.signatureTracker = signatureTracker;
     }
 
     private User authenticate(Context ctx) {
@@ -243,25 +241,15 @@ public class SoloScoreHandler {
 
         int effectiveMode = UserResponseBuilder.getEffectiveMode(rulesetId, modsBitmask);
 
-        ScoreAntiCheat.ValidationResult validation = ScoreAntiCheat.validateScore(
-                user.id,
-                beatmap,
-                effectiveMode,
-                totalScore,
-                totalScoreWithoutMods,
-                accuracy,
-                maxCombo,
-                pp,
-                passed,
-                modsBitmask,
-                n300, n100, n50, nmiss, ngeki, nkatu,
-                timeElapsed
-        );
+        String problem = databaseManager.plugins().scoreProblem(new ScoreAttempt(user.id,
+                beatmap != null ? beatmap.maxCombo : 0, beatmap != null ? beatmap.totalLength : 0, effectiveMode,
+                totalScore, totalScoreWithoutMods, accuracy, maxCombo, pp, passed, modsBitmask,
+                n300, n100, n50, nmiss, ngeki, nkatu, timeElapsed));
 
-        if (!validation.isValid()) {
-            logger.warn("Anticheat rejected score submission: user={} ({}) map={} reason={}",
-                    user.id, user.name, beatmapId, validation.getReason());
-            ctx.status(400).json(Map.of("error", "Score rejected by anticheat: " + validation.getReason()));
+        if (problem != null) {
+            logger.warn("Rejected score submission: user={} ({}) map={} reason={}",
+                    user.id, user.name, beatmapId, problem);
+            ctx.status(400).json(Map.of("error", "Score rejected: " + problem));
             return;
         }
 
@@ -386,9 +374,7 @@ public class SoloScoreHandler {
         response.put("beatmap", bm);
 
         // The score is already saved; cache the response before flipping submitted so retries never see null.
-        if (config.strictClient) {
-            signatureTracker.scoreSaved(token, user.id, user.name, beatmapId, bodySha256, sc.id);
-        }
+        databaseManager.plugins().scoreSaved(new ScoreSavedEvent(token, user.id, user.name, beatmapId, bodySha256, sc.id));
         tokenInfo.cachedResponse = response;
         tokenInfo.submitted = true;
 

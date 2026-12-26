@@ -6,7 +6,7 @@ import com.osuserverlist.lazer.handlers.users.UserResponseBuilder;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.osuserverlist.lazer.anticheat.ScoreAntiCheat;
+import com.osuserverlist.lazer.plugin.api.ScoreAttempt;
 import com.osuserverlist.lazer.auth.AuthService;
 import com.osuserverlist.lazer.auth.TokenStore;
 import com.osuserverlist.lazer.calculators.ScoreSimulator;
@@ -585,25 +585,15 @@ public class RoomHandler implements Handler {
 
         int effectiveMode = UserResponseBuilder.getEffectiveMode(rulesetId, modsBitmask);
 
-        ScoreAntiCheat.ValidationResult validation = ScoreAntiCheat.validateScore(
-                user.id,
-                beatmap,
-                effectiveMode,
-                totalScore,
-                totalScoreWithoutMods,
-                accuracy,
-                maxCombo,
-                pp,
-                passed,
-                modsBitmask,
-                n300, n100, n50, nmiss, ngeki, nkatu,
-                timeElapsed
-        );
+        String problem = databaseManager.plugins().scoreProblem(new ScoreAttempt(user.id,
+                beatmap != null ? beatmap.maxCombo : 0, beatmap != null ? beatmap.totalLength : 0, effectiveMode,
+                totalScore, totalScoreWithoutMods, accuracy, maxCombo, pp, passed, modsBitmask,
+                n300, n100, n50, nmiss, ngeki, nkatu, timeElapsed));
 
-        if (!validation.isValid()) {
-            logger.warn("Anticheat rejected multiplayer score: user={} map={} reason={}",
-                    user.id, token.beatmapId, validation.getReason());
-            ctx.status(400).json(Map.of("error", "Score rejected by anticheat: " + validation.getReason()));
+        if (problem != null) {
+            logger.warn("Rejected multiplayer score: user={} map={} reason={}",
+                    user.id, token.beatmapId, problem);
+            ctx.status(400).json(Map.of("error", "Score rejected: " + problem));
             return;
         }
 
