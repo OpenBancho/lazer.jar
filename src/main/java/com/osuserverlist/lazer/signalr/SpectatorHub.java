@@ -605,7 +605,7 @@ public class SpectatorHub {
 
         String watcherName = "User " + watcherUserId;
         try {
-            var u = databaseManager.findUserById(watcherUserId);
+            var u = databaseManager.users().findUserById(watcherUserId);
             if (u != null && u.name != null) watcherName = u.name;
         } catch (Exception ignored) {}
 

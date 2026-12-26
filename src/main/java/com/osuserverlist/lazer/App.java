@@ -4,7 +4,15 @@ import com.osuserverlist.lazer.auth.AuthService;
 import com.osuserverlist.lazer.auth.TokenStore;
 import com.osuserverlist.lazer.config.ServerConfig;
 import com.osuserverlist.lazer.database.DatabaseManager;
-import com.osuserverlist.lazer.handlers.*;
+import com.osuserverlist.lazer.handlers.auth.*;
+import com.osuserverlist.lazer.handlers.users.*;
+import com.osuserverlist.lazer.handlers.scores.*;
+import com.osuserverlist.lazer.handlers.beatmaps.*;
+import com.osuserverlist.lazer.handlers.rooms.*;
+import com.osuserverlist.lazer.handlers.chat.*;
+import com.osuserverlist.lazer.handlers.rankings.*;
+import com.osuserverlist.lazer.handlers.anticheat.*;
+import com.osuserverlist.lazer.handlers.system.*;
 import com.osuserverlist.lazer.online.OnlineManager;
 import io.github.cdimascio.dotenv.Dotenv;
 import io.javalin.Javalin;
@@ -58,8 +66,8 @@ public class App {
         com.osuserverlist.lazer.signalr.SpectatorHub spectatorHub = new com.osuserverlist.lazer.signalr.SpectatorHub(authService, databaseManager, onlineManager);
         ChatHandler chatHandler = new ChatHandler(authService, databaseManager, onlineManager, config, notificationHub);
         AnticheatFlagHandler anticheatFlagHandler = new AnticheatFlagHandler(config, databaseManager);
-        com.osuserverlist.lazer.handlers.AnticheatCommandHandler anticheatCommandHandler =
-                new com.osuserverlist.lazer.handlers.AnticheatCommandHandler(config, databaseManager, anticheatFlagHandler, tokenStore.getJedisPool());
+        com.osuserverlist.lazer.handlers.anticheat.AnticheatCommandHandler anticheatCommandHandler =
+                new com.osuserverlist.lazer.handlers.anticheat.AnticheatCommandHandler(config, databaseManager, anticheatFlagHandler, tokenStore.getJedisPool());
         AnticheatVouchHandler anticheatVouchHandler = new AnticheatVouchHandler(authService, databaseManager, new com.osuserverlist.lazer.anticheat.AnticheatVouchClient(config));
         SoloScoreHandler soloScoreHandler = new SoloScoreHandler(authService, databaseManager, config, spectatorHub, anticheatFlagHandler.signatureTracker());
         ProfileExtras profileExtras = new ProfileExtras(databaseManager, authService);
@@ -252,9 +260,9 @@ public class App {
             javalinConfig.routes.get("/api/v1/get_server_stats", ctx -> {
                 Map<String, Object> stats = new LinkedHashMap<>();
                 stats.put("online_players", onlineManager.getCombinedOnlineCount());
-                stats.put("total_players", databaseManager.countUsers());
-                stats.put("maps", databaseManager.countBeatmapsets());
-                stats.put("scores", databaseManager.countScores());
+                stats.put("total_players", databaseManager.users().countUsers());
+                stats.put("maps", databaseManager.beatmaps().countBeatmapsets());
+                stats.put("scores", databaseManager.scores().countScores());
                 ctx.json(stats);
             });
 
@@ -262,7 +270,7 @@ public class App {
                 Set<Integer> onlineIds = onlineManager.getCombinedOnlineUserIds();
                 List<Map<String, Object>> list = new ArrayList<>();
                 for (int uid : onlineIds) {
-                    com.osuserverlist.lazer.models.User u = databaseManager.findUserById(uid);
+                    com.osuserverlist.lazer.models.User u = databaseManager.users().findUserById(uid);
                     if (u != null) {
                         list.add(Map.of("id", u.id, "name", u.name));
                     }
@@ -278,9 +286,9 @@ public class App {
             javalinConfig.routes.get("/api/v2/stats", ctx -> {
                 ctx.json(Map.of(
                         "online_players", onlineManager.getCombinedOnlineCount(),
-                        "total_players", databaseManager.countUsers(),
-                        "maps", databaseManager.countBeatmapsets(),
-                        "scores", databaseManager.countScores()
+                        "total_players", databaseManager.users().countUsers(),
+                        "maps", databaseManager.beatmaps().countBeatmapsets(),
+                        "scores", databaseManager.scores().countScores()
                 ));
             });
 

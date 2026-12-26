@@ -93,14 +93,14 @@ public class TelemetryManager {
         }
 
         // Check for previous records to detect drift
-        List<TelemetryRecord> previousRecords = databaseManager.getRecentTelemetry(userId, 5);
+        List<TelemetryRecord> previousRecords = databaseManager.telemetry().getRecentTelemetry(userId, 5);
 
         // Save new record to database
-        databaseManager.saveTelemetry(record);
+        databaseManager.telemetry().saveTelemetry(record);
 
         // 1. Check for Multi-Account Match by System Fingerprint
         if (!record.systemFingerprint.isBlank()) {
-            List<TelemetryRecord> matchedByFp = databaseManager.findOtherAccountsByFingerprint(record.systemFingerprint, userId);
+            List<TelemetryRecord> matchedByFp = databaseManager.telemetry().findOtherAccountsByFingerprint(record.systemFingerprint, userId);
             if (!matchedByFp.isEmpty()) {
                 sendMultiAccountAlert(record, matchedByFp, "Hardware Fingerprint (HMAC Match)");
                 return;
@@ -119,7 +119,7 @@ public class TelemetryManager {
 
         // 3. Check for Shared IP match
         if (record.ip != null && !record.ip.isBlank() && !"127.0.0.1".equals(record.ip)) {
-            List<TelemetryRecord> matchedByIp = databaseManager.findOtherAccountsByIp(record.ip, userId);
+            List<TelemetryRecord> matchedByIp = databaseManager.telemetry().findOtherAccountsByIp(record.ip, userId);
             if (!matchedByIp.isEmpty()) {
                 // Send info signal if 2+ other distinct accounts on the same IP
                 Set<Integer> otherUserIds = matchedByIp.stream().map(r -> r.userId).collect(Collectors.toSet());

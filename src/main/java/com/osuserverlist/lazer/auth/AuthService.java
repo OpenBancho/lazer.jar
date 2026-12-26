@@ -42,7 +42,7 @@ public class AuthService {
             return null;
         }
 
-        User user = databaseManager.findUserByName(username.trim());
+        User user = databaseManager.users().findUserByName(username.trim());
         if (user == null || user.passwordHash == null) {
             logger.warn("Authentication failed: user '{}' not found", username);
             return null;
@@ -69,7 +69,7 @@ public class AuthService {
         // registered on the website, so a player who only ever uses lazer is not left unverified.
         int privileges = user.privileges;
         if ((privileges & VERIFIED) == 0) {
-            if (databaseManager.grantPrivileges(user.id, VERIFIED)) {
+            if (databaseManager.users().grantPrivileges(user.id, VERIFIED)) {
                 logger.info("User '{}' (id: {}) verified by logging in from lazer", user.name, user.id);
             }
             privileges |= VERIFIED;

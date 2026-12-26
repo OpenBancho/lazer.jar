@@ -211,7 +211,7 @@ public final class WebSpectate {
     /** A restricted account is not shown to the public anywhere, its live play included. */
     private boolean visible(int userId) {
         try {
-            User u = databaseManager.findUserById(userId);
+            User u = databaseManager.users().findUserById(userId);
             return u != null && (u.privileges & 1) != 0;
         } catch (Exception e) {
             return false;

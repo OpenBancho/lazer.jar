@@ -544,7 +544,7 @@ public class MetadataHub {
 
     private void sendFriendPresences(ClientSession session) {
         if (session.userId <= 0) return;
-        List<Integer> friends = databaseManager.findFriendUserIds(session.userId);
+        List<Integer> friends = databaseManager.users().findFriendUserIds(session.userId);
         for (int friendId : friends) {
             boolean isOnline = onlineManager.isUserOnline(friendId);
             sendFriendPresence(session, friendId, isOnline ? 2 : 0);

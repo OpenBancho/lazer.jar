@@ -1,0 +1,371 @@
+package com.osuserverlist.lazer.database;
+
+import com.osuserverlist.lazer.models.User;
+import com.osuserverlist.lazer.models.UserStatistics;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+public class UserRepository {
+    private static final Logger logger = LoggerFactory.getLogger(UserRepository.class);
+
+    private final DatabaseManager db;
+
+    public UserRepository(DatabaseManager db) {
+        this.db = db;
+    }
+
+    public static class ScoreCounts {
+        public int best = 0;
+        public int recent = 0;
+        public int firsts = 0;
+        public int pinned = 0;
+    }
+
+    public User findUserByName(String name) {
+        if (name == null || name.isBlank()) return null;
+        String safeName = name.toLowerCase().replaceAll(" ", "_");
+
+        String sql = "SELECT * FROM users WHERE name = ? OR safe_name = ? LIMIT 1";
+        try (Connection conn = db.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setString(1, name);
+            stmt.setString(2, safeName);
+            try (ResultSet rs = stmt.executeQuery()) {
+                if (rs.next()) {
+                    return mapUser(rs);
+                }
+            }
+        } catch (SQLException e) {
+            logger.error("Error finding user by name '{}': {}", name, e.getMessage());
+        }
+        return null;
+    }
+
+    public User findUserById(int id) {
+        if (id <= 0) return null;
+
+        String sql = "SELECT * FROM users WHERE id = ? LIMIT 1";
+        try (Connection conn = db.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setInt(1, id);
+            try (ResultSet rs = stmt.executeQuery()) {
+                if (rs.next()) {
+                    return mapUser(rs);
+                }
+            }
+        } catch (SQLException e) {
+            logger.error("Error finding user by id {}: {}", id, e.getMessage());
+        }
+        return null;
+    }
+
+    public void updateUserLatestActivity(int userId) {
+        if (userId <= 0) return;
+        long now = System.currentTimeMillis() / 1000;
+        String sql = "UPDATE users SET latest_activity = ? WHERE id = ?";
+        try (Connection conn = db.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setLong(1, now);
+            stmt.setInt(2, userId);
+            stmt.executeUpdate();
+        } catch (SQLException e) {
+            logger.debug("Error updating latest_activity for user {}: {}", userId, e.getMessage());
+        }
+    }
+
+    /**
+     * Sets privilege bits on an account, leaving the others as they are. Returns true when the account did not
+     * have all of them yet, so a caller can tell the first time from every later one.
+     */
+    public boolean grantPrivileges(int userId, int bits) {
+        if (userId <= 0 || bits == 0) return false;
+        String sql = "UPDATE users SET priv = priv | ? WHERE id = ? AND (priv & ?) <> ?";
+        try (Connection conn = db.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setInt(1, bits);
+            stmt.setInt(2, userId);
+            stmt.setInt(3, bits);
+            stmt.setInt(4, bits);
+            return stmt.executeUpdate() > 0;
+        } catch (SQLException e) {
+            logger.warn("Error granting privileges {} to user {}: {}", bits, userId, e.getMessage());
+            return false;
+        }
+    }
+
+    public UserStatistics findUserStats(int userId, int mode) {
+        String sql = """
+                SELECT s.*,
+                    (SELECT COUNT(*) + 1 FROM stats s2 JOIN users u ON u.id = s2.id WHERE s2.mode = s.mode AND s2.pp > s.pp AND (u.priv & 1) > 0) AS global_rank,
+                    (SELECT COUNT(*) + 1 FROM stats s3 JOIN users u2 ON u2.id = s3.id WHERE s3.mode = s.mode AND s3.pp > s.pp AND (u2.priv & 1) > 0 AND LOWER(u2.country) = (SELECT LOWER(country) FROM users WHERE id = s.id)) AS country_rank
+                FROM stats s WHERE s.id = ? AND s.mode = ? LIMIT 1
+                """;
+        try (Connection conn = db.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setInt(1, userId);
+            stmt.setInt(2, mode);
+            try (ResultSet rs = stmt.executeQuery()) {
+                if (rs.next()) {
+                    UserStatistics stats = new UserStatistics();
+                    stats.id = rs.getInt("id");
+                    stats.mode = rs.getInt("mode");
+                    stats.totalScore = rs.getLong("tscore");
+                    stats.rankedScore = rs.getLong("rscore");
+                    stats.pp = rs.getInt("pp");
+                    stats.plays = rs.getInt("plays");
+                    stats.playTime = rs.getInt("playtime");
+                    stats.accuracy = rs.getFloat("acc");
+                    stats.maxCombo = rs.getInt("max_combo");
+                    stats.totalHits = rs.getInt("total_hits");
+                    stats.replayViews = rs.getInt("replay_views");
+                    stats.xhCount = rs.getInt("xh_count");
+                    stats.xCount = rs.getInt("x_count");
+                    stats.shCount = rs.getInt("sh_count");
+                    stats.sCount = rs.getInt("s_count");
+                    stats.aCount = rs.getInt("a_count");
+
+                    if (stats.pp > 0) {
+                        stats.globalRank = rs.getInt("global_rank");
+                        stats.countryRank = rs.getInt("country_rank");
+                    } else {
+                        stats.globalRank = null;
+                        stats.countryRank = null;
+                    }
+
+                    stats.level = calculateLevel(stats.totalScore);
+                    stats.levelProgress = calculateLevelProgress(stats.totalScore);
+                    return stats;
+                }
+            }
+        } catch (SQLException e) {
+            logger.error("Error finding user stats for user {}: {}", userId, e.getMessage());
+        }
+        return null;
+    }
+
+    public static int calculateLevel(long totalScore) {
+        int level = 1;
+        while (level < 200 && totalScore >= requiredScore(level + 1)) {
+            level++;
+        }
+        return level;
+    }
+
+    public static double calculateLevelProgress(long totalScore) {
+        int level = calculateLevel(totalScore);
+        if (level >= 200) return 100.0;
+        double reached = requiredScore(level);
+        double next = requiredScore(level + 1);
+        double span = next - reached;
+        if (span <= 0) return 0.0;
+        double progress = (totalScore - reached) / span * 100.0;
+        return Math.max(0.0, Math.min(100.0, progress));
+    }
+
+    private static double requiredScore(int level) {
+        if (level <= 1) return 0.0;
+        if (level <= 100) {
+            return 5000.0 / 3.0 * (4.0 * Math.pow(level, 3) - 3.0 * Math.pow(level, 2) - level)
+                    + 1.25 * Math.pow(1.8, level - 60);
+        }
+        return 26931190829.0 + 100000000000.0 * (level - 100);
+    }
+
+    public ScoreCounts findScoreCounts(int userId, int mode) {
+        ScoreCounts counts = new ScoreCounts();
+        String sqlBest = "SELECT COUNT(*) FROM scores WHERE userid = ? AND mode = ? AND status = 2 AND grade != 'F'";
+        String sqlRecent = "SELECT COUNT(*) FROM scores WHERE userid = ? AND mode = ? AND grade != 'F' AND play_time >= DATE_SUB(NOW(), INTERVAL 24 HOUR)";
+
+        try (Connection conn = db.getConnection()) {
+            try (PreparedStatement stmt = conn.prepareStatement(sqlBest)) {
+                stmt.setInt(1, userId);
+                stmt.setInt(2, mode);
+                try (ResultSet rs = stmt.executeQuery()) {
+                    if (rs.next()) counts.best = rs.getInt(1);
+                }
+            }
+            try (PreparedStatement stmt = conn.prepareStatement(sqlRecent)) {
+                stmt.setInt(1, userId);
+                stmt.setInt(2, mode);
+                try (ResultSet rs = stmt.executeQuery()) {
+                    if (rs.next()) counts.recent = rs.getInt(1);
+                }
+            }
+        } catch (SQLException e) {
+            logger.debug("Error finding score counts: {}", e.getMessage());
+        }
+        return counts;
+    }
+
+    public int findFollowerCount(int userId) {
+        String sql = "SELECT COUNT(*) AS total FROM relationships WHERE user2 = ? AND type = 'friend'";
+        try (Connection conn = db.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setInt(1, userId);
+            try (ResultSet rs = stmt.executeQuery()) {
+                if (rs.next()) {
+                    return rs.getInt("total");
+                }
+            }
+        } catch (SQLException e) {
+            logger.debug("Error finding followers for user {}: {}", userId, e.getMessage());
+        }
+        return 0;
+    }
+
+    public List<Integer> findFriendUserIds(int userId) {
+        String sql = "SELECT user2 FROM relationships WHERE user1 = ? AND type = 'friend'";
+        List<Integer> list = new ArrayList<>();
+        try (Connection conn = db.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setInt(1, userId);
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    list.add(rs.getInt("user2"));
+                }
+            }
+        } catch (SQLException e) {
+            logger.debug("Error finding friends for user {}: {}", userId, e.getMessage());
+        }
+        return list;
+    }
+
+    public List<Integer> findBlockedUserIds(int userId) {
+        String sql = "SELECT user2 FROM relationships WHERE user1 = ? AND type = 'block'";
+        List<Integer> list = new ArrayList<>();
+        try (Connection conn = db.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setInt(1, userId);
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    list.add(rs.getInt("user2"));
+                }
+            }
+        } catch (SQLException e) {
+            logger.debug("Error finding blocks for user {}: {}", userId, e.getMessage());
+        }
+        return list;
+    }
+
+    /** The pp of an account in every mode that has any, for the leaderboards of stable. */
+    public Map<Integer, Double> findPpByMode(int userId) {
+        Map<Integer, Double> result = new LinkedHashMap<>();
+        try (Connection conn = db.getConnection();
+             PreparedStatement stmt = conn.prepareStatement("SELECT mode, pp FROM stats WHERE id = ?")) {
+            stmt.setInt(1, userId);
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    result.put(rs.getInt("mode"), rs.getDouble("pp"));
+                }
+            }
+        } catch (SQLException e) {
+            logger.warn("Could not read the pp of user {}: {}", userId, e.getMessage());
+        }
+        return result;
+    }
+
+    public List<User> searchUsers(String query, int limit, int offset) {
+        StringBuilder sql = new StringBuilder("SELECT * FROM users WHERE (priv & 1) = 1");
+        boolean hasQuery = query != null && !query.isBlank();
+        if (hasQuery) {
+            sql.append(" AND (name LIKE ? OR safe_name LIKE ?)");
+        }
+        sql.append(" ORDER BY latest_activity DESC, id ASC LIMIT ? OFFSET ?");
+
+        List<User> list = new ArrayList<>();
+        try (Connection conn = db.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(sql.toString())) {
+            int p = 1;
+            if (hasQuery) {
+                String q = "%" + query.trim() + "%";
+                stmt.setString(p++, q);
+                stmt.setString(p++, q);
+            }
+            stmt.setInt(p++, Math.min(Math.max(limit, 1), 100));
+            stmt.setInt(p++, Math.max(offset, 0));
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    list.add(mapUser(rs));
+                }
+            }
+        } catch (SQLException e) {
+            logger.error("Error searching users with query '{}': {}", query, e.getMessage());
+        }
+        return list;
+    }
+
+    public int countSearchUsers(String query) {
+        StringBuilder sql = new StringBuilder("SELECT COUNT(*) FROM users WHERE (priv & 1) = 1");
+        boolean hasQuery = query != null && !query.isBlank();
+        if (hasQuery) {
+            sql.append(" AND (name LIKE ? OR safe_name LIKE ?)");
+        }
+        try (Connection conn = db.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(sql.toString())) {
+            if (hasQuery) {
+                String q = "%" + query.trim() + "%";
+                stmt.setString(1, q);
+                stmt.setString(2, q);
+            }
+            try (ResultSet rs = stmt.executeQuery()) {
+                if (rs.next()) return rs.getInt(1);
+            }
+        } catch (SQLException e) {
+            logger.error("Error counting search users: {}", e.getMessage());
+        }
+        return 0;
+    }
+
+    public int countUsers() {
+        String sql = "SELECT COUNT(*) FROM users WHERE (priv & 1) = 1";
+        try (Connection conn = db.getConnection();
+             Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery(sql)) {
+            if (rs.next()) return rs.getInt(1);
+        } catch (SQLException e) {
+            logger.error("Error counting users: {}", e.getMessage());
+        }
+        return 0;
+    }
+
+    User mapUser(ResultSet rs) throws SQLException {
+        User user = new User();
+        user.id = rs.getInt("id");
+        user.name = rs.getString("name");
+        user.safeName = rs.getString("safe_name");
+        user.email = rs.getString("email");
+        user.privileges = rs.getInt("priv");
+        user.passwordHash = rs.getString("pw_bcrypt");
+        user.country = rs.getString("country");
+        user.silenceEnd = rs.getInt("silence_end");
+        user.donorEnd = rs.getInt("donor_end");
+        user.creationTime = rs.getInt("creation_time");
+        user.latestActivity = rs.getInt("latest_activity");
+        user.preferredMode = rs.getInt("preferred_mode");
+        try {
+            user.customBadgeName = rs.getString("custom_badge_name");
+            user.customBadgeIcon = rs.getString("custom_badge_icon");
+        } catch (SQLException ignored) {}
+        try {
+            user.customBanner = rs.getString("custom_banner");
+        } catch (SQLException ignored) {}
+        try {
+            user.customBackground = rs.getString("custom_background");
+        } catch (SQLException ignored) {}
+        try {
+            user.profileColor = rs.getString("profile_color");
+            user.profileColorSecondary = rs.getString("profile_color_secondary");
+        } catch (SQLException ignored) {}
+        return user;
+    }
+}

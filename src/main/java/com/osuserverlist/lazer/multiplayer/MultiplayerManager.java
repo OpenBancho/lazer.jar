@@ -748,10 +748,10 @@ public class MultiplayerManager {
         if (databaseManager == null) return;
         BeatmapRecord br = null;
         if (item.beatmapId > 0) {
-            br = databaseManager.findBeatmapById(item.beatmapId);
+            br = databaseManager.beatmaps().findBeatmapById(item.beatmapId);
         }
         if (br == null && item.beatmapChecksum != null && !item.beatmapChecksum.isBlank()) {
-            br = databaseManager.findBeatmapByMd5(item.beatmapChecksum);
+            br = databaseManager.beatmaps().findBeatmapByMd5(item.beatmapChecksum);
         }
         if (br != null) {
             if (item.beatmapId <= 0) item.beatmapId = br.id;

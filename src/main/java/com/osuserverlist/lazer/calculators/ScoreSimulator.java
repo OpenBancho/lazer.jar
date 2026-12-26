@@ -191,7 +191,7 @@ public class ScoreSimulator {
         int mapStatus = (beatmap != null) ? beatmap.status : 0;
 
         if (passed && (mapStatus == 1 || mapStatus == 2)
-                && com.osuserverlist.lazer.handlers.UserResponseBuilder.isScoreRankedForPp(apiMods, modsBitmask, effectiveMode)) {
+                && com.osuserverlist.lazer.handlers.users.UserResponseBuilder.isScoreRankedForPp(apiMods, modsBitmask, effectiveMode)) {
             if (beatmap != null && beatmap.id > 0) {
                 serverPp = PerformanceCalculator.calculatePp(
                         beatmap.id,

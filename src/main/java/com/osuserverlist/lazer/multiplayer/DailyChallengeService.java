@@ -233,7 +233,7 @@ public class DailyChallengeService {
         item.rulesetId = entry.rulesetId();
         item.requiredMods.addAll(entry.required());
         item.allowedMods.addAll(entry.allowed());
-        var beatmap = db.findBeatmapById(entry.beatmapId());
+        var beatmap = db.beatmaps().findBeatmapById(entry.beatmapId());
         if (beatmap != null && beatmap.md5 != null) item.beatmapChecksum = beatmap.md5;
 
         // Host 0: the room belongs to the server, nobody is auto-joined. matchType 0 = playlist.
@@ -274,7 +274,7 @@ public class DailyChallengeService {
             return service;
         }
         TokenStore.TokenData data = authService.resolveToken(header.substring(7).trim());
-        User user = data == null ? null : db.findUserById(data.userId);
+        User user = data == null ? null : db.users().findUserById(data.userId);
         if (user == null) {
             ctx.status(401).json(Map.of("error", "Unauthorized"));
             return null;
@@ -427,7 +427,7 @@ public class DailyChallengeService {
         // Look up beatmaps after closing the DB connection so we never hold a pool slot during nested queries/HTTP.
         for (Map<String, Object> row : out) {
             int beatmapId = (int) row.get("beatmap_id");
-            var bm = db.findBeatmapById(beatmapId);
+            var bm = db.beatmaps().findBeatmapById(beatmapId);
 
             if (bm != null) {
                 row.put("set_id", bm.setId);

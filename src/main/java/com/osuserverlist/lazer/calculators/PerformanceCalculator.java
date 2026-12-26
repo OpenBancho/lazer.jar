@@ -66,7 +66,7 @@ public class PerformanceCalculator {
             long totalScore,
             List<?> apiMods
     ) {
-        if (!com.osuserverlist.lazer.handlers.UserResponseBuilder.isScoreRankedForPp(apiMods, modsBitmask, rulesetId)) {
+        if (!com.osuserverlist.lazer.handlers.users.UserResponseBuilder.isScoreRankedForPp(apiMods, modsBitmask, rulesetId)) {
             return 0.0f;
         }
 

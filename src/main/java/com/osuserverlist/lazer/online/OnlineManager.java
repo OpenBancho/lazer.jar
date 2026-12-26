@@ -38,7 +38,7 @@ public class OnlineManager {
         if (lastDb == null || now - lastDb > 60_000) {
             lastDbActivityUpdate.put(userId, now);
             if (databaseManager != null) {
-                databaseManager.updateUserLatestActivity(userId);
+                databaseManager.users().updateUserLatestActivity(userId);
             }
         }
 

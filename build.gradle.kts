@@ -30,6 +30,7 @@ val dotenvVersion = "5.2.2"
 val bcprovVersion = "1.80"
 val logbackVersion = "1.5.38"
 val jedisVersion = "5.2.0"
+val junitVersion = "5.14.2"
 
 dependencies {
     implementation("io.javalin:javalin:$javalinVersion")
@@ -52,6 +53,17 @@ dependencies {
     implementation("org.tukaani:xz:1.10")
     implementation("org.msgpack:msgpack-core:0.9.8")
     implementation("org.msgpack:jackson-dataformat-msgpack:0.9.8")
+
+    testImplementation("org.junit.jupiter:junit-jupiter:$junitVersion")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+}
+
+tasks.test {
+    useJUnitPlatform()
+    testLogging {
+        events("failed")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
 }
 
 tasks.withType<JavaCompile> {
@@ -59,6 +71,7 @@ tasks.withType<JavaCompile> {
 }
 
 tasks.shadowJar {
+    dependsOn(tasks.test)
     mergeServiceFiles()
     archiveFileName.set("lazer-jar-1.0.0-all.jar")
     doLast {
