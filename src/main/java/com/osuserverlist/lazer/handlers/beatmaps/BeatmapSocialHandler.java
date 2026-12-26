@@ -21,7 +21,7 @@ import java.util.*;
 
 /**
  * User-driven beatmap metadata: set favourites, set ratings (1-10) and tag votes.
- * Tables are created on startup (shared MySQL, same approach as the anticheat tables).
+ * Tables are created on startup (shared MySQL, if they are missing).
  */
 public class BeatmapSocialHandler {
     private static final Logger logger = LoggerFactory.getLogger(BeatmapSocialHandler.class);
