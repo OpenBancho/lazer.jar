@@ -30,6 +30,10 @@ public class OnlineManager {
         localLazerUsers.put(userId, now);
 
         // Update database latest_activity at most once per 60 seconds
+        if (lastDbActivityUpdate.size() > 2000) {
+            long staleCutoff = now - 300_000;
+            lastDbActivityUpdate.entrySet().removeIf(e -> e.getValue() < staleCutoff);
+        }
         Long lastDb = lastDbActivityUpdate.get(userId);
         if (lastDb == null || now - lastDb > 60_000) {
             lastDbActivityUpdate.put(userId, now);
@@ -103,7 +107,22 @@ public class OnlineManager {
 
     public boolean isUserOnline(int userId) {
         if (userId <= 0) return false;
-        return getCombinedOnlineUserIds().contains(userId);
+        long now = System.currentTimeMillis();
+        long cutoff = now - 120_000;
+        Long local = localLazerUsers.get(userId);
+        if (local != null && local >= cutoff) return true;
+
+        JedisPool pool = tokenStore.getJedisPool();
+        if (pool != null) {
+            try (Jedis jedis = pool.getResource()) {
+                Double score = jedis.zscore("bjar:online:lazer", String.valueOf(userId));
+                if (score != null && score >= cutoff) return true;
+                return jedis.sismember("bjar:online:bancho", String.valueOf(userId));
+            } catch (Exception e) {
+                logger.debug("Failed to check online status for user {} in Redis: {}", userId, e.getMessage());
+            }
+        }
+        return false;
     }
 
     public int getCombinedOnlineCount() {

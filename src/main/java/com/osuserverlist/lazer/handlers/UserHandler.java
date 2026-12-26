@@ -35,7 +35,9 @@ public class UserHandler implements Handler {
 
         User user = null;
         if (userIdParam.matches("^\\d+$")) {
-            user = databaseManager.findUserById(Integer.parseInt(userIdParam));
+            try {
+                user = databaseManager.findUserById(Integer.parseInt(userIdParam));
+            } catch (NumberFormatException ignored) {}
         } else {
             user = databaseManager.findUserByName(userIdParam.replaceFirst("^@", ""));
         }
@@ -86,7 +88,10 @@ public class UserHandler implements Handler {
         }
 
         List<Map<String, Object>> usersList = new ArrayList<>();
+        int count = 0;
         for (String idStr : idsParam) {
+            if (count >= 50) break;
+            count++;
             try {
                 int id = Integer.parseInt(idStr.trim());
                 User user = databaseManager.findUserById(id);

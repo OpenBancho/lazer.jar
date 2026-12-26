@@ -297,6 +297,26 @@ public class DatabaseManager {
         return counts;
     }
 
+    public int findScoreRank(String mapMd5, int mode, float pp, long classicScore) {
+        if (mapMd5 == null || mapMd5.isBlank()) return 1;
+        String sql = "SELECT COUNT(*) + 1 FROM scores WHERE map_md5 = ? AND mode = ? AND status = 2 "
+                + "AND grade != 'F' AND (pp > ? OR (pp = ? AND score > ?))";
+        try (Connection conn = getConnection();
+             PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setString(1, mapMd5);
+            stmt.setInt(2, mode);
+            stmt.setFloat(3, pp);
+            stmt.setFloat(4, pp);
+            stmt.setLong(5, classicScore);
+            try (ResultSet rs = stmt.executeQuery()) {
+                if (rs.next()) return rs.getInt(1);
+            }
+        } catch (SQLException e) {
+            logger.debug("Error computing score rank: {}", e.getMessage());
+        }
+        return 1;
+    }
+
     public int findFollowerCount(int userId) {
         String sql = "SELECT COUNT(*) AS total FROM relationships WHERE user2 = ? AND type = 'friend'";
         try (Connection conn = getConnection();
@@ -332,7 +352,13 @@ public class DatabaseManager {
                 """);
 
         if ("firsts".equalsIgnoreCase(type)) {
-            sql.append(" AND s.status = 2 AND s.grade != 'F' ORDER BY s.pp DESC, s.score DESC ");
+            sql.append(" AND s.status = 2 AND s.grade != 'F' "
+                    + "AND NOT EXISTS ("
+                    + "SELECT 1 FROM scores s2 JOIN users u2 ON u2.id = s2.userid "
+                    + "WHERE s2.map_md5 = s.map_md5 AND s2.mode = s.mode AND s2.status = 2 AND s2.grade != 'F' "
+                    + "AND (u2.priv & 1) > 0 "
+                    + "AND (s2.pp > s.pp OR (s2.pp = s.pp AND s2.score > s.score))"
+                    + ") ORDER BY s.pp DESC, s.score DESC ");
         } else if ("pinned".equalsIgnoreCase(type)) {
             sql.append(" AND s.id IN (SELECT score_id FROM score_pins WHERE user_id = s.userid) AND s.status != -1"
                     + " ORDER BY (SELECT pinned_order FROM score_pins p WHERE p.score_id = s.id) DESC ");

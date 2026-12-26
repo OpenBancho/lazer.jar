@@ -117,6 +117,10 @@ public class MetadataHub {
 
     private void onConnect(WsConnectContext ctx) {
         int userId = resolveUserId(ctx);
+        if (userId <= 0) {
+            ctx.closeSession(4401, "Unauthorized");
+            return;
+        }
         ClientSession session = new ClientSession(ctx, userId);
         sessions.put(ctx.sessionId(), session);
 
@@ -192,12 +196,17 @@ public class MetadataHub {
         buf.get(raw);
 
         if (!session.handshaken) {
-            String text = new String(raw, StandardCharsets.UTF_8);
+            int sepByte = -1;
+            for (int i = 0; i < raw.length; i++) {
+                if (raw[i] == RECORD_SEPARATOR) {
+                    sepByte = i;
+                    break;
+                }
+            }
+            String text = new String(raw, 0, sepByte >= 0 ? sepByte : raw.length, StandardCharsets.UTF_8);
             if (text.contains("protocol")) {
-                int sepIndex = text.indexOf((char) RECORD_SEPARATOR);
-                String handshakeJson = (sepIndex >= 0) ? text.substring(0, sepIndex) : text;
                 session.handshaken = true;
-                session.isMessagePack = handshakeJson.contains("messagepack");
+                session.isMessagePack = text.contains("messagepack");
                 logger.info("SignalR handshake (binary frame) completed for session {}", ctx.sessionId());
                 try {
                     ctx.send("{}" + (char) RECORD_SEPARATOR);
@@ -210,7 +219,15 @@ public class MetadataHub {
 
                 // The game client handshakes in a binary frame: it has to learn about the daily challenge here too
                 sendDailyChallenge(session);
-                return;
+
+                // Process any MessagePack packets coalesced after the 0x1E handshake separator.
+                if (sepByte >= 0 && sepByte + 1 < raw.length) {
+                    byte[] trailing = new byte[raw.length - sepByte - 1];
+                    System.arraycopy(raw, sepByte + 1, trailing, 0, trailing.length);
+                    raw = trailing;
+                } else {
+                    return;
+                }
             }
         }
 

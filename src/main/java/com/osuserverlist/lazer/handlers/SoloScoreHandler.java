@@ -225,18 +225,16 @@ public class SoloScoreHandler {
         // Object count for classic conversion from maximum_statistics or hit statistics
         int objectCount = 0;
         for (Map.Entry<String, Object> entry : maximumStatistics.entrySet()) {
-            if (isBasicJudgement(entry.getKey())) {
-                objectCount += ((Number) entry.getValue()).intValue();
+            if (isBasicJudgement(entry.getKey()) && entry.getValue() instanceof Number n) {
+                objectCount += n.intValue();
             }
         }
         if (objectCount == 0) {
             objectCount = n300 + n100 + n50 + nmiss;
         }
 
-        int timeElapsed = (int) (System.currentTimeMillis() - tokenInfo.createdAtEpochMs);
-        if (body.containsKey("time_elapsed")) {
-            timeElapsed = getInt(body, "time_elapsed", timeElapsed);
-        }
+        // Always use server-measured elapsed time so clients cannot bypass speedhack checks.
+        int timeElapsed = (int) Math.max(0L, System.currentTimeMillis() - tokenInfo.createdAtEpochMs);
 
         int effectiveMode = UserResponseBuilder.getEffectiveMode(rulesetId, modsBitmask);
 
@@ -382,13 +380,12 @@ public class SoloScoreHandler {
         }
         response.put("beatmap", bm);
 
-        tokenInfo.submitted = true;
-
-        // The score is already saved; the anti-cheat server confirms it separately (a flag is raised if it does not).
+        // The score is already saved; cache the response before flipping submitted so retries never see null.
         if (config.strictClient) {
             signatureTracker.scoreSaved(token, user.id, user.name, beatmapId, bodySha256, sc.id);
         }
         tokenInfo.cachedResponse = response;
+        tokenInfo.submitted = true;
 
         logger.info("Score {} submitted successfully for user {} on beatmap {}: score={}, pp={}, rank={}",
                 sc.id, user.id, beatmapId, sc.score, sc.pp, sc.grade);
@@ -431,12 +428,15 @@ public class SoloScoreHandler {
             ScoreRecord userSc = databaseManager.findUserBeatmapScore(beatmapId, user.id, mode);
             if (userSc != null) {
                 // Find position
-                int pos = 1;
+                int pos = -1;
                 for (int i = 0; i < scores.size(); i++) {
                     if (scores.get(i).id == userSc.id) {
                         pos = i + 1;
                         break;
                     }
+                }
+                if (pos < 0) {
+                    pos = databaseManager.findScoreRank(userSc.mapMd5, mode, userSc.pp, userSc.score);
                 }
                 userScoreMap = new LinkedHashMap<>();
                 userScoreMap.put("position", pos);

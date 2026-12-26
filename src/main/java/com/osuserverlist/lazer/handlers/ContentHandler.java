@@ -154,7 +154,7 @@ public class ContentHandler {
     /** GET /news/{news} -- by slug or numeric id */
     public void handleNewsGet(@NotNull Context ctx) {
         String key = ctx.pathParam("news");
-        boolean byId = key.matches("\\d+") && !"id".equals(ctx.queryParam("key"));
+        boolean byId = key.matches("\\d{1,9}") && !"slug".equalsIgnoreCase(ctx.queryParam("key"));
         String sql = "SELECT * FROM news_posts WHERE " + (byId ? "id = ?" : "slug = ?") + " LIMIT 1";
         try (Connection conn = db.getConnection(); PreparedStatement st = conn.prepareStatement(sql)) {
             if (byId) st.setInt(1, Integer.parseInt(key)); else st.setString(1, key);

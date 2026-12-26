@@ -102,9 +102,31 @@ public class MultiplayerManager {
         this.databaseManager = databaseManager;
     }
 
+    private static final long ENDED_ROOM_TTL_MS = 60L * 60 * 1000;
+    private static final long SCORE_TOKEN_TTL_MS = 60L * 60 * 1000;
+
+    private void pruneExpired() {
+        long cutoff = System.currentTimeMillis() - ENDED_ROOM_TTL_MS;
+        rooms.entrySet().removeIf(entry -> {
+            Room r = entry.getValue();
+            long endedAt = r.endsAt != null ? r.endsAt : r.createdAt;
+            if (r.isEnded() && endedAt < cutoff) {
+                long id = entry.getKey();
+                roomEvents.remove(id);
+                roomScores.remove(id);
+                roomAttempts.remove(id);
+                return true;
+            }
+            return false;
+        });
+        long tokenCutoff = System.currentTimeMillis() - SCORE_TOKEN_TTL_MS;
+        scoreTokens.entrySet().removeIf(entry -> entry.getValue().createdAtEpochMs < tokenCutoff);
+    }
+
     public Room createRoom(int hostUserId, String name, String password, int matchType, int queueMode,
                            Integer duration, Integer maxAttempts,
                            List<PlaylistItem> playlistItems, String category) {
+        pruneExpired();
         long roomId = nextRoomId.getAndIncrement();
         Room room = new Room(roomId, hostUserId);
         if (category != null && !category.isBlank()) {
@@ -500,6 +522,8 @@ public class MultiplayerManager {
     }
 
     public RoomScoreToken createScoreToken(long roomId, long playlistItemId, int userId, int beatmapId, int rulesetId, String beatmapHash) {
+        long tokenCutoff = System.currentTimeMillis() - SCORE_TOKEN_TTL_MS;
+        scoreTokens.entrySet().removeIf(entry -> entry.getValue().createdAtEpochMs < tokenCutoff);
         long tokenId = nextTokenId.getAndIncrement();
         RoomScoreToken token = new RoomScoreToken(tokenId, roomId, playlistItemId, userId, beatmapId, rulesetId, beatmapHash);
         scoreTokens.put(tokenId, token);

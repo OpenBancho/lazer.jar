@@ -114,13 +114,16 @@ public class ScoreHandler {
             ctx.status(404).json(Map.of("error", "Score not found"));
             return;
         }
-        int position = 1;
+        int position = -1;
         List<ScoreRecord> board = databaseManager.findBeatmapLeaderboard(beatmapId, mode, 50);
         for (int i = 0; i < board.size(); i++) {
             if (board.get(i).id == best.id) {
                 position = i + 1;
                 break;
             }
+        }
+        if (position < 0) {
+            position = databaseManager.findScoreRank(best.mapMd5, mode, best.pp, best.score);
         }
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("position", position);

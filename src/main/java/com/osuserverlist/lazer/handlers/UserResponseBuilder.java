@@ -567,7 +567,7 @@ public class UserResponseBuilder {
         userObj.put("is_active", true);
         userObj.put("is_bot", false);
         userObj.put("is_deleted", false);
-        userObj.put("is_online", true);
+        userObj.put("is_online", false);
         userObj.put("is_supporter", isSupporter);
         userObj.put("pm_friends_only", false);
         userObj.put("profile_colour", null);
