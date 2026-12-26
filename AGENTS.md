@@ -13,7 +13,7 @@ java --enable-native-access=ALL-UNNAMED -Xms256m -Xmx1024m -jar build\libs\lazer
 ## Package Map (`src/main/java/com/osuserverlist/lazer/`)
 - `App.java` — Javalin wiring, CORS, auth filter, route registration, shutdown hook.
 - `config/` — `ServerConfig` (env loader).
-- `database/` — `DatabaseManager` (HikariCP pool, schema migrations, repo holder) + 6 domain repos: `UserRepository`, `BeatmapRepository`, `ScoreRepository`, `RankingRepository`, `AnticheatRepository`, `TelemetryRepository`. Always call `db.users()`, `db.scores()`, etc.
+- `database/` — `DatabaseManager` (HikariCP pool, schema migrations, repo holder) + 4 domain repos: `UserRepository`, `BeatmapRepository`, `ScoreRepository`, `RankingRepository`. Always call `db.users()`, `db.scores()`, etc.
 - `handlers/` — grouped by domain:
   - `auth/` (`OAuthHandler`)
   - `users/` (`MeHandler`, `UserHandler`, `UserScoresHandler`, `UserExtrasHandler`, `UserResponseBuilder`, `ProfileExtras`, `RelationshipsHandler`)
@@ -22,16 +22,17 @@ java --enable-native-access=ALL-UNNAMED -Xms256m -Xmx1024m -jar build\libs\lazer
   - `rooms/` (`RoomHandler`, `RoomResponseMapper`)
   - `chat/` (`ChatHandler`, `NotificationsHandler`)
   - `rankings/` (`RankingsHandler`, `SearchHandler`)
-  - `anticheat/` (`AnticheatCommandHandler`, `AnticheatFlagHandler`, `AnticheatVouchHandler`)
   - `system/` (`ContentHandler`, `MiscHandler`)
 - `signalr/` — `MetadataHub`, `SpectatorHub`, `NotificationHub`, `MultiplayerHub` (+ `MultiplayerHubCodec`, `MultiplayerHubActions`), `WebSpectate`.
 - `multiplayer/` — `MultiplayerManager`, `DailyChallengeService`.
-- `auth/`, `online/`, `anticheat/`, `calculators/`, `replay/`, `telemetry/`, `models/`.
+- `plugin/` — `PluginHost` starts the PF4J jars in `PLUGINS_DIR` before Javalin is created; `plugin/api/**` is the public plugin interface (`pluginApiJar`): add to it, never move, rename or break it. `PluginFolder` exists in all three servers; keep the copies the same.
+- `auth/`, `online/`, `calculators/`, `replay/`, `models/`.
 
 ## Hard Invariants & Cross-Repo Contracts
 - **No nested HikariCP connections:** never call `db.getConnection()` inside an open connection/transaction block — pass the open `Connection` to helpers (prevents pool deadlock).
 - **SignalR safety:** all WebSocket writes must be `synchronized`; shared lifecycle flags `volatile`; schedulers must use daemon threads and stop in `shutdown()`.
-- **Shared MySQL (`bancho`):** same tables as `bancho.jar` (seeded from `bancho.jar/sql/base.sql`). `lazer.jar` adds `scores.lazer_score`, `anticheat_commands`, `anticheat_flags`, `score_pins`, `user_telemetry` on startup if missing.
+- **Shared MySQL (`bancho`):** same tables as `bancho.jar` (seeded from `bancho.jar/sql/base.sql`). `lazer.jar` adds `scores.lazer_score` and `score_pins` on startup if missing.
+- **Anticheat:** not in this repo. It is the closed plugin `anticheat`, which creates its own tables. With `CLIENT_MODE=strict` every login is refused until a plugin offers a client check; keep it that way.
 - **Ranked PP query:** always filter `m.status IN (1, 2)` (Ranked and Approved), clamp classic score to `Integer.MAX_VALUE`, and sync weighted PP to Redis sorted set `bjar:leaderboard:<mode>`.
 - **Shared replays dir (`REPLAYS_DIR`):** bare LZMA frames matching `bancho.jar` / `koneko-web`.
 - **Room API enum:** never return category `"realtime"` or status other than `"idle"`/`"playing"` to osu!(lazer); use `RoomResponseMapper.toApiCategory`.
