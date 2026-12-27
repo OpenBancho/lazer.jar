@@ -90,6 +90,13 @@ public class OAuthHandler implements Handler {
             return;
         }
 
+        String refusal = plugins.addressProblem(clientIp);
+        if (refusal != null) {
+            logger.warn("Login refused because of the address: user={} ip={}", username, clientIp);
+            sendError(ctx, 403, "access_denied", refusal);
+            return;
+        }
+
         if ("password".equalsIgnoreCase(grantType) || "refresh_token".equalsIgnoreCase(grantType)) {
             String problem = plugins.clientProblem("password".equalsIgnoreCase(grantType) ? username : null, acTicket);
             if (problem != null) {

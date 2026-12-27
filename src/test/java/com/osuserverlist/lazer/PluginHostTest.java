@@ -123,6 +123,16 @@ class PluginHostTest {
     }
 
     @Test
+    void addressesCanBeRefused() throws Exception {
+        lazerPlugin("guard", "1.0.0", "1", "r.addressCheck(ip -> { throw new IllegalStateException(); })"
+                + ".addressCheck(ip -> ip.equals(\"192.0.2.1\") ? \"banned \" + r.context().running(\"guard\") + r.context().running(\"other\") : null);");
+        start();
+        assertEquals("banned truefalse", host.addressProblem("192.0.2.1"));
+        assertNull(host.addressProblem("192.0.2.2"));
+        host.stop();
+    }
+
+    @Test
     void failingClientCheckRefusesTheLogin() throws Exception {
         lazerPlugin("rude", "1.0.0", "1", "r.clientCheck((user, ticket) -> { throw new IllegalStateException(); });");
         start();

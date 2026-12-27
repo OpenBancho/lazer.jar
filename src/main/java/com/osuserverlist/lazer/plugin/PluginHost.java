@@ -26,6 +26,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.osuserverlist.lazer.plugin.PluginFolder.Status;
+import com.osuserverlist.lazer.plugin.api.AddressCheck;
 import com.osuserverlist.lazer.plugin.api.ClientCheck;
 import com.osuserverlist.lazer.plugin.api.LazerContext;
 import com.osuserverlist.lazer.plugin.api.LazerExtension;
@@ -63,6 +64,7 @@ public final class PluginHost {
         final List<Consumer<LoginEvent>> login = new ArrayList<>();
         final List<Consumer<ScoreSavedEvent>> scoreSaved = new ArrayList<>();
         final List<ClientCheck> clientChecks = new ArrayList<>();
+        final List<AddressCheck> addressChecks = new ArrayList<>();
         final List<ScoreCheck> scoreChecks = new ArrayList<>();
         final List<IntFunction<List<UserBadge>>> userBadges = new ArrayList<>();
 
@@ -72,6 +74,7 @@ public final class PluginHost {
             login.addAll(other.login);
             scoreSaved.addAll(other.scoreSaved);
             clientChecks.addAll(other.clientChecks);
+            addressChecks.addAll(other.addressChecks);
             scoreChecks.addAll(other.scoreChecks);
             userBadges.addAll(other.userBadges);
         }
@@ -144,7 +147,7 @@ public final class PluginHost {
 
         try {
             extensions = PluginFolder.extensions(manager, id, LazerExtension.class);
-            Registry registry = new Registry(new Context(id, strictClient, folder.resolve("data").resolve(id), env, services), own);
+            Registry registry = new Registry(new Context(id, manager, strictClient, folder.resolve("data").resolve(id), env, services), own);
             for (LazerExtension extension : extensions) {
                 extension.register(registry);
             }
@@ -225,6 +228,21 @@ public final class PluginHost {
         return null;
     }
 
+    /** Why a plugin does not accept this address, or null. */
+    public String addressProblem(String ip) {
+        for (AddressCheck check : all.addressChecks) {
+            try {
+                String refusal = check.refusal(ip);
+                if (refusal != null) {
+                    return refusal;
+                }
+            } catch (RuntimeException | LinkageError e) {
+                logger.error("A plugin failed in addressCheck", e);
+            }
+        }
+        return null;
+    }
+
     /** Why this score is refused, or null when it is fine. */
     public String scoreProblem(ScoreAttempt attempt) {
         String problem = ScoreRules.problem(attempt);
@@ -263,12 +281,18 @@ public final class PluginHost {
         }
     }
 
-    private record Context(String pluginId, boolean strictClient, Path folder, UnaryOperator<String> environment, Map<Class<?>, Object> services)
+    private record Context(String pluginId, JarPluginManager manager, boolean strictClient, Path folder, UnaryOperator<String> environment, Map<Class<?>, Object> services)
             implements LazerContext {
 
         @Override
         public Logger logger() {
             return LoggerFactory.getLogger("Plugin/" + pluginId);
+        }
+
+        @Override
+        public boolean running(String other) {
+            PluginWrapper plugin = manager.getPlugin(other);
+            return plugin != null && plugin.getPluginState() == PluginState.STARTED;
         }
 
         @Override
@@ -342,6 +366,12 @@ public final class PluginHost {
         @Override
         public LazerPluginRegistry clientCheck(ClientCheck check) {
             own.clientChecks.add(check);
+            return this;
+        }
+
+        @Override
+        public LazerPluginRegistry addressCheck(AddressCheck check) {
+            own.addressChecks.add(check);
             return this;
         }
 

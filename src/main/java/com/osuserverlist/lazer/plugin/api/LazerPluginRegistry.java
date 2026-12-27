@@ -26,6 +26,9 @@ public interface LazerPluginRegistry {
     /** Decides whether a game client may log in. A strict server refuses every login until a plugin offers this. */
     LazerPluginRegistry clientCheck(ClientCheck check);
 
+    /** Can refuse a login because of its IP address. When several plugins check, the first refusal counts. */
+    LazerPluginRegistry addressCheck(AddressCheck check);
+
     /** Refuses scores. Runs after the server's own checks for broken data. */
     LazerPluginRegistry scoreCheck(ScoreCheck check);
 
