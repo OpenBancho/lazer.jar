@@ -29,6 +29,7 @@ public class DatabaseManager {
     private final BeatmapRepository beatmaps;
     private final ScoreRepository scores;
     private final RankingRepository rankings;
+    private final MatchmakingRepository matchmaking;
     private final PluginHost plugins;
 
     public DatabaseManager(PluginHost plugins) {
@@ -37,12 +38,14 @@ public class DatabaseManager {
         this.beatmaps = new BeatmapRepository(this);
         this.scores = new ScoreRepository(this, this.users, this.beatmaps);
         this.rankings = new RankingRepository(this);
+        this.matchmaking = new MatchmakingRepository(this);
     }
 
     public UserRepository users() { return users; }
     public BeatmapRepository beatmaps() { return beatmaps; }
     public ScoreRepository scores() { return scores; }
     public RankingRepository rankings() { return rankings; }
+    public MatchmakingRepository matchmaking() { return matchmaking; }
     public PluginHost plugins() { return plugins; }
 
     public ServerConfig getConfig() { return config; }
@@ -91,6 +94,9 @@ public class DatabaseManager {
             ensureScorePinsTable();
             ensureNotificationsTable();
             ensureUserAchievementsTimestamp();
+            ensureUserColumn("pm_friends_only", "TINYINT(1) NOT NULL DEFAULT 0");
+            ensureUserColumn("email_verified", "TINYINT(1) NOT NULL DEFAULT 1");
+            matchmaking.ensureTable();
         } catch (Exception e) {
             logger.error("Failed to connect to MySQL database: {}", e.getMessage());
             throw new IllegalStateException("Failed to initialize MySQL database", e);
@@ -170,6 +176,18 @@ public class DatabaseManager {
             stmt.executeUpdate(sql);
         } catch (SQLException e) {
             logger.warn("Could not check/create lazer_notifications table: {}", e.getMessage());
+        }
+    }
+
+    /** Every account is read with these columns, so without them the server must not start. */
+    private void ensureUserColumn(String column, String definition) throws SQLException {
+        try (Connection conn = getConnection();
+             Statement stmt = conn.createStatement();
+             ResultSet rs = conn.getMetaData().getColumns(conn.getCatalog(), null, "users", column)) {
+            if (!rs.next()) {
+                stmt.executeUpdate("ALTER TABLE users ADD COLUMN " + column + " " + definition);
+                logger.info("Added the column '{}' to the users table", column);
+            }
         }
     }
 

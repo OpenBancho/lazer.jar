@@ -110,7 +110,7 @@ public class OAuthHandler implements Handler {
             TokenStore.TokenPair pair;
             try {
                 pair = authService.authenticatePassword(username, password, scope);
-            } catch (AuthService.AccountInUseException e) {
+            } catch (AuthService.LoginRefusedException e) {
                 sendError(ctx, 403, "account_in_use", e.getMessage());
                 return;
             }
@@ -122,7 +122,7 @@ public class OAuthHandler implements Handler {
             }
             LOGIN_LIMIT.reset("user:" + limitUser);
 
-            TokenStore.TokenData tokenData = authService.resolveToken(pair.accessToken);
+            TokenStore.TokenData tokenData = authService.resolveUnverifiedToken(pair.accessToken);
             if (tokenData != null) {
                 plugins.loggedIn(new LoginEvent(tokenData.userId, tokenData.username, clientIp, fingerprint));
             }
@@ -140,7 +140,7 @@ public class OAuthHandler implements Handler {
             TokenStore.TokenPair pair;
             try {
                 pair = authService.authenticateRefresh(refreshToken);
-            } catch (AuthService.AccountInUseException e) {
+            } catch (AuthService.LoginRefusedException e) {
                 sendError(ctx, 403, "account_in_use", e.getMessage());
                 return;
             }
@@ -150,7 +150,7 @@ public class OAuthHandler implements Handler {
                 return;
             }
 
-            TokenStore.TokenData tokenData = authService.resolveToken(pair.accessToken);
+            TokenStore.TokenData tokenData = authService.resolveUnverifiedToken(pair.accessToken);
             if (tokenData != null) {
                 plugins.loggedIn(new LoginEvent(tokenData.userId, tokenData.username, clientIp, fingerprint));
             }

@@ -30,6 +30,7 @@ public class BeatmapHandler {
     private final ServerConfig config;
     private final HttpClient httpClient;
     private volatile AuthService authService;
+    private volatile BeatmapSubmissionHandler submissions;
 
     public BeatmapHandler(DatabaseManager databaseManager, ServerConfig config) {
         this.databaseManager = databaseManager;
@@ -42,6 +43,10 @@ public class BeatmapHandler {
 
     public void setAuthService(AuthService authService) {
         this.authService = authService;
+    }
+
+    public void setSubmissions(BeatmapSubmissionHandler submissions) {
+        this.submissions = submissions;
     }
 
     private int viewerId(Context ctx) {
@@ -98,18 +103,24 @@ public class BeatmapHandler {
 
             if (response.statusCode() == 200 && response.body() != null && !response.body().isBlank()) {
                 com.fasterxml.jackson.databind.JsonNode rootNode = JSON.readTree(response.body());
+                List<Object> submitted = submittedSets(ctx);
                 if (rootNode.isArray()) {
+                    rootNode.forEach(submitted::add);
                     Map<String, Object> wrapped = new LinkedHashMap<>();
-                    wrapped.put("beatmapsets", rootNode);
+                    wrapped.put("beatmapsets", submitted);
                     wrapped.put("total", rootNode.size() >= 50 ? 1000 : rootNode.size());
                     wrapped.put("cursor", null);
                     wrapped.put("cursor_string", null);
                     ctx.status(200).json(wrapped);
                     return;
                 } else if (rootNode.isObject()) {
+                    if (!submitted.isEmpty()) {
+                        rootNode.path("beatmapsets").forEach(submitted::add);
+                        ((com.fasterxml.jackson.databind.node.ObjectNode) rootNode).set("beatmapsets", JSON.valueToTree(submitted));
+                    }
                     ctx.status(200);
                     ctx.contentType("application/json");
-                    ctx.result(response.body());
+                    ctx.result(JSON.writeValueAsString(rootNode));
                     return;
                 }
             }
@@ -156,6 +167,38 @@ public class BeatmapHandler {
         ctx.status(200).json(fallbackResp);
     }
 
+    /** What players submitted here, shown before the sets of the mirror, which does not have them. Only on the first page. */
+    private List<Object> submittedSets(Context ctx) {
+        List<Object> sets = new ArrayList<>();
+        String cursor = ctx.queryParam("cursor_string");
+        if (cursor != null && !cursor.isBlank()) return sets;
+        String category = ctx.queryParam("s");
+        int creator = "mine".equals(category) ? viewerId(ctx) : 0;
+        if ("mine".equals(category) && creator == 0) return sets;
+        String mode = ctx.queryParam("m");
+        int ruleset = mode != null && mode.matches("[0-3]") ? Integer.parseInt(mode) : -1;
+        for (int id : databaseManager.beatmaps().findSubmittedSetIds(ctx.queryParam("q"), ruleset, statusesOf(category), creator)) {
+            List<BeatmapRecord> maps = databaseManager.beatmaps().findBeatmapsBySetId(id);
+            if (!maps.isEmpty()) sets.add(formatBeatmapset(id, maps));
+        }
+        return sets;
+    }
+
+    /** The beatmap statuses behind a category of the game's beatmap listing. */
+    static List<Integer> statusesOf(String category) {
+        return switch (category == null ? "leaderboard" : category) {
+            case "leaderboard" -> List.of(1, 2, 3, 4);
+            case "ranked" -> List.of(1, 2);
+            case "qualified" -> List.of(3);
+            case "loved" -> List.of(4);
+            case "pending" -> List.of(0);
+            case "wip" -> List.of(-1);
+            case "graveyard" -> List.of(-2);
+            case "any", "mine" -> List.of(-2, -1, 0, 1, 2, 3, 4);
+            default -> List.of();
+        };
+    }
+
     public void handleDownloadBeatmapset(@NotNull Context ctx) {
         String setIdParam = ctx.pathParam("beatmapset_id");
         int setId;
@@ -167,22 +210,29 @@ public class BeatmapHandler {
         }
 
         boolean noVideo = "1".equals(ctx.queryParam("noVideo")) || "true".equalsIgnoreCase(ctx.queryParam("noVideo"));
-        String dlUrl = config.beatmapDownload() + "/" + setId + (noVideo ? "?noVideo=1" : "");
+        sendSet(ctx, setId, noVideo);
+    }
 
-        ctx.redirect(dlUrl);
+    private void sendSet(Context ctx, int setId, boolean noVideo) {
+        if (databaseManager.beatmaps().isSubmitted(setId)) {
+            if (!submissions.sendSubmittedSet(ctx, setId, noVideo)) {
+                ctx.status(404).json(Map.of("error", "This beatmap set is not available right now"));
+            }
+            return;
+        }
+        ctx.redirect(config.beatmapDownload() + "/" + setId + (noVideo ? "?noVideo=1" : ""));
     }
 
     public void handleLegacyDownload(@NotNull Context ctx) {
         String rawId = ctx.pathParam("id");
         boolean noVideo = rawId.endsWith("n") || rawId.endsWith("N");
         String setId = noVideo ? rawId.substring(0, rawId.length() - 1) : rawId;
-        if (!setId.matches("\\d{1,10}")) {
+        if (!setId.matches("\\d{1,9}|1\\d{9}")) {
             ctx.status(400).json(Map.of("error", "Invalid beatmapset id"));
             return;
         }
 
-        String dlUrl = config.beatmapDownload() + "/" + setId + (noVideo ? "?noVideo=1" : "");
-        ctx.redirect(dlUrl);
+        sendSet(ctx, Integer.parseInt(setId), noVideo);
     }
 
     public void handleLegacySearch(@NotNull Context ctx) {

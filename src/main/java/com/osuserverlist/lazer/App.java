@@ -91,6 +91,7 @@ public class App {
                 ServerConfig.class, config));
 
         OAuthHandler oauthHandler = new OAuthHandler(authService, plugins);
+        SessionVerificationHandler sessionVerification = new SessionVerificationHandler(authService, tokenStore, databaseManager);
         MeHandler meHandler = new MeHandler(authService, databaseManager, config);
         UserHandler userHandler = new UserHandler(authService, databaseManager, onlineManager, config);
         UserScoresHandler userScoresHandler = new UserScoresHandler(authService, databaseManager, config);
@@ -109,12 +110,17 @@ public class App {
         ScoreHandler scoreHandler = new ScoreHandler(authService, databaseManager, config);
         BeatmapHandler beatmapHandler = new BeatmapHandler(databaseManager, config);
         beatmapHandler.setAuthService(authService);
+        BeatmapSubmissionHandler beatmapSubmissionHandler = new BeatmapSubmissionHandler(authService, tokenStore, config);
+        beatmapHandler.setSubmissions(beatmapSubmissionHandler);
         BeatmapPackHandler beatmapPackHandler = new BeatmapPackHandler(authService, databaseManager, beatmapHandler);
         UserExtrasHandler userExtrasHandler = new UserExtrasHandler(authService, databaseManager, beatmapHandler, beatmapSocialHandler, config);
         RankingsHandler rankingsHandler = new RankingsHandler(databaseManager, config, authService);
         SearchHandler searchHandler = new SearchHandler(databaseManager, onlineManager, config);
         com.osuserverlist.lazer.multiplayer.MultiplayerManager multiplayerManager = new com.osuserverlist.lazer.multiplayer.MultiplayerManager(databaseManager);
         chatHandler.setMultiplayerManager(multiplayerManager);
+        // Before anything can open a room, so that no id is given out twice
+        com.osuserverlist.lazer.multiplayer.RoomStore roomStore = new com.osuserverlist.lazer.multiplayer.RoomStore(databaseManager, multiplayerManager);
+        roomStore.start();
         com.osuserverlist.lazer.multiplayer.DailyChallengeService dailyChallengeService = new com.osuserverlist.lazer.multiplayer.DailyChallengeService(databaseManager, multiplayerManager, authService, beatmapHandler, config);
         RoomHandler roomHandler = new RoomHandler(authService, databaseManager, multiplayerManager, onlineManager, config, spectatorHub);
         com.osuserverlist.lazer.signalr.MetadataHub metadataHub = new com.osuserverlist.lazer.signalr.MetadataHub(authService, databaseManager, onlineManager);
@@ -137,6 +143,8 @@ public class App {
                 },
                 chatHandler::receiveBridgedMessage
         );
+        ReportHandler reportHandler = new ReportHandler(authService, databaseManager, chatHandler, crossServerBridge);
+        ScreenshotHandler screenshotHandler = new ScreenshotHandler(authService, config);
         chatHandler.setBridgePublisher(crossServerBridge::publishChatMessage);
 
         Javalin app = Javalin.create(javalinConfig -> {
@@ -199,10 +207,17 @@ public class App {
             javalinConfig.routes.post("/api/v2/oauth/token", oauthHandler);
             javalinConfig.routes.post("/oauth/revoke", oauthHandler::handleRevoke);
             javalinConfig.routes.delete("/api/v2/oauth/tokens/current", oauthHandler::handleRevokeCurrent);
+            javalinConfig.routes.post("/api/v2/session/verify", sessionVerification::handleVerify);
+            javalinConfig.routes.post("/api/v2/session/verify/reissue", sessionVerification::handleNoMail);
+            javalinConfig.routes.post("/api/v2/session/verify/mail-fallback", sessionVerification::handleNoMail);
 
             // API v2 Me endpoints
             javalinConfig.routes.get("/api/v2/me/beatmapset-favourites", beatmapSocialHandler::handleMyFavourites);
             javalinConfig.routes.get("/api/v2/me", meHandler);
+            javalinConfig.routes.put("/api/v2/me/options", meHandler::handleOptions);
+            javalinConfig.routes.post("/api/v2/reports", reportHandler::handleReport);
+            javalinConfig.routes.post("/api/v2/screenshots", screenshotHandler::handleUpload);
+            javalinConfig.routes.get("/ss/{file}", screenshotHandler::handleGet);
             javalinConfig.routes.get("/api/v2/me/", meHandler);
             javalinConfig.routes.get("/api/v2/me/{ruleset}", meHandler);
 
@@ -239,6 +254,9 @@ public class App {
             javalinConfig.routes.get("/api/v2/teams/{team}/{ruleset}", rankingsHandler::handleGetTeam);
 
             // Beatmaps, Search & Downloads
+            javalinConfig.routes.put("/beatmap-submission/beatmapsets", beatmapSubmissionHandler::handleStart);
+            javalinConfig.routes.put("/beatmap-submission/beatmapsets/{id}", beatmapSubmissionHandler::handleUpload);
+            javalinConfig.routes.patch("/beatmap-submission/beatmapsets/{id}", beatmapSubmissionHandler::handleUpload);
             javalinConfig.routes.get("/api/v2/beatmapsets/search", beatmapHandler::handleSearchBeatmapsets);
             javalinConfig.routes.get("/api/v2/beatmapsets/{beatmapset_id}/download", beatmapHandler::handleDownloadBeatmapset);
             javalinConfig.routes.get("/d/{id}", beatmapHandler::handleLegacyDownload);
@@ -372,6 +390,7 @@ public class App {
             javalinConfig.routes.get("/api/v2/rooms/{room_id}/events", roomHandler::handleGetRoomEvents);
             javalinConfig.routes.get("/api/v2/rooms/{room_id}/playlist/{playlist_id}/scores", roomHandler::handleGetPlaylistScores);
             javalinConfig.routes.get("/api/v2/rooms/{room_id}/playlist/{playlist_id}/scores/users/{user_id}", roomHandler::handleGetUserPlaylistScore);
+            javalinConfig.routes.get("/api/v2/rooms/{room_id}/playlist/{playlist_id}/scores/{score_id}", roomHandler::handleGetPlaylistScore);
             javalinConfig.routes.get("/api/v2/rooms/{room_id}/playlist/{playlist_id}/scores/{score_id}/around", roomHandler::handleGetPlaylistScoresAround);
             javalinConfig.routes.post("/api/v2/rooms/{room_id}/playlist/{playlist_id}/scores", roomHandler::handleCreateScoreToken);
             javalinConfig.routes.put("/api/v2/rooms/{room_id}/playlist/{playlist_id}/scores/{token}", roomHandler::handleSubmitScore);
@@ -393,6 +412,7 @@ public class App {
             javalinConfig.routes.get("/rooms/{room_id}/events", roomHandler::handleGetRoomEvents);
             javalinConfig.routes.get("/rooms/{room_id}/playlist/{playlist_id}/scores", roomHandler::handleGetPlaylistScores);
             javalinConfig.routes.get("/rooms/{room_id}/playlist/{playlist_id}/scores/users/{user_id}", roomHandler::handleGetUserPlaylistScore);
+            javalinConfig.routes.get("/rooms/{room_id}/playlist/{playlist_id}/scores/{score_id}", roomHandler::handleGetPlaylistScore);
             javalinConfig.routes.get("/rooms/{room_id}/playlist/{playlist_id}/scores/{score_id}/around", roomHandler::handleGetPlaylistScoresAround);
             javalinConfig.routes.post("/rooms/{room_id}/playlist/{playlist_id}/scores", roomHandler::handleCreateScoreToken);
             javalinConfig.routes.put("/rooms/{room_id}/playlist/{playlist_id}/scores/{token}", roomHandler::handleSubmitScore);
@@ -461,6 +481,7 @@ public class App {
             metadataHub.shutdown();
             multiplayerHub.shutdown();
             app.stop();
+            roomStore.shutdown();
             plugins.stop();
             tokenStore.close();
             databaseManager.close();

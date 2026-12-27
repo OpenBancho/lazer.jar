@@ -74,6 +74,32 @@ public class UserRepository {
         return null;
     }
 
+    /**
+     * The authenticator secret of an account, or null when 2FA is off. Throws when the database cannot say, so that a
+     * failing database never lets a login through without its code.
+     */
+    public String findTotpSecret(int id) {
+        try (Connection conn = db.getConnection();
+             PreparedStatement stmt = conn.prepareStatement("SELECT totp_secret FROM users WHERE id = ?")) {
+            stmt.setInt(1, id);
+            try (ResultSet rs = stmt.executeQuery()) {
+                String secret = rs.next() ? rs.getString(1) : null;
+                return secret == null || secret.isBlank() ? null : secret;
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Could not read the 2FA state of user " + id, e);
+        }
+    }
+
+    public void setPmFriendsOnly(int id, boolean friendsOnly) throws SQLException {
+        try (Connection conn = db.getConnection();
+             PreparedStatement stmt = conn.prepareStatement("UPDATE users SET pm_friends_only = ? WHERE id = ?")) {
+            stmt.setBoolean(1, friendsOnly);
+            stmt.setInt(2, id);
+            stmt.executeUpdate();
+        }
+    }
+
     /** Several accounts with one query, by their id. */
     public Map<Integer, User> findUsersByIds(Connection conn, Collection<Integer> ids) throws SQLException {
         Map<Integer, User> users = new LinkedHashMap<>();
@@ -456,6 +482,8 @@ public class UserRepository {
         user.creationTime = rs.getInt("creation_time");
         user.latestActivity = rs.getInt("latest_activity");
         user.preferredMode = rs.getInt("preferred_mode");
+        user.pmFriendsOnly = rs.getBoolean("pm_friends_only");
+        user.emailVerified = rs.getBoolean("email_verified");
         user.team = mapTeam(rs);
         try {
             user.customBadgeName = rs.getString("custom_badge_name");

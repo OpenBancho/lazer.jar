@@ -156,20 +156,30 @@ public class CrossServerBridge {
         }
     }
 
+    /** Tells the staff who are online in the stable client. */
+    public void publishReport(String reporter, String target, String reason) {
+        publish(Map.of("type", "report", "source", SOURCE, "reporter", reporter, "target", target, "reason", reason));
+    }
+
     public void publishChatMessage(String channel, int userId, String username, String message) {
+        if (message == null || message.isBlank()) return;
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("type", "chat_message");
+        payload.put("source", SOURCE);
+        payload.put("channel", channel != null && !channel.isBlank() ? channel : "#osu");
+        payload.put("user_id", userId);
+        payload.put("username", username != null ? username : "");
+        payload.put("message", message);
+        publish(payload);
+    }
+
+    private void publish(Map<String, Object> payload) {
         JedisPool pool = tokenStore != null ? tokenStore.getJedisPool() : null;
-        if (pool == null || message == null || message.isBlank()) return;
+        if (pool == null) return;
         try (Jedis jedis = pool.getResource()) {
-            Map<String, Object> payload = new LinkedHashMap<>();
-            payload.put("type", "chat_message");
-            payload.put("source", SOURCE);
-            payload.put("channel", channel != null && !channel.isBlank() ? channel : "#osu");
-            payload.put("user_id", userId);
-            payload.put("username", username != null ? username : "");
-            payload.put("message", message);
             jedis.publish(CHANNEL, JSON.writeValueAsString(payload));
         } catch (Exception e) {
-            logger.debug("Failed to publish chat_message to {}: {}", CHANNEL, e.getMessage());
+            logger.debug("Failed to publish {} to {}: {}", payload.get("type"), CHANNEL, e.getMessage());
         }
     }
 }

@@ -3,6 +3,8 @@ package com.osuserverlist.lazer.config;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.github.cdimascio.dotenv.Dotenv;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 
 public class ServerConfig {
@@ -16,12 +18,18 @@ public class ServerConfig {
     /** Where .osr replays are kept; empty = next to a sibling bancho.jar, else ./data/replays */
     public final String replaysDir;
 
+    /** Shared with bancho.jar like the replays; empty in .env = next to a sibling bancho.jar, else ./data/ss */
+    public final Path screenshotsDir;
+
     public final String dbHost;
     public final int dbPort;
     public final String dbUser;
     public final String dbPass;
     public final String dbName;
     public final String dbTimezone;
+
+    /** Where this server reaches bancho.jar, which keeps the beatmaps players submit. */
+    public final String banchoUrl;
 
     public final String redisHost;
     public final int redisPort;
@@ -42,12 +50,17 @@ public class ServerConfig {
         this.dbName = dotenv.get("DB_NAME", "bancho");
         this.dbTimezone = dotenv.get("DB_TIMEZONE", "UTC");
 
+        this.banchoUrl = dotenv.get("BANCHO_URL", "http://localhost:8200").replaceAll("/+$", "");
+
         this.redisHost = dotenv.get("REDIS_HOST", "localhost");
         this.redisPort = Integer.parseInt(dotenv.get("REDIS_PORT", "6379"));
         this.redisPass = dotenv.get("REDIS_PASS", "");
         this.redisDb = Integer.parseInt(dotenv.get("REDIS_DB", "0"));
 
         this.replaysDir = dotenv.get("REPLAYS_DIR", "");
+        String screenshots = dotenv.get("SCREENSHOTS_DIR", "");
+        this.screenshotsDir = Path.of(!screenshots.isBlank() ? screenshots
+                : Files.isDirectory(Path.of("../bancho.jar/data")) ? "../bancho.jar/data/ss" : "data/ss").toAbsolutePath().normalize();
         this.osuApiKey = dotenv.get("OSU_API_KEY", "");
         this.directSearch = dotenv.get("DIRECT_SEARCH", "https://osu.direct/api/search");
         this.directSearchV2 = dotenv.get("DIRECT_SEARCH_V2", "https://catboy.best/api/v2/search");
@@ -62,6 +75,12 @@ public class ServerConfig {
             throw new IllegalStateException("CLIENT_MODE must be 'strict' or 'nonstrict', got '" + clientMode + "'");
         }
         this.strictClient = clientMode.equals("strict");
+    }
+
+    /** The address players reach this server at, without a slash at the end. */
+    public String baseUrl() {
+        boolean isLocal = domain.startsWith("localhost") || domain.startsWith("127.0.0.1");
+        return (isLocal ? "http://" : "https://") + domain;
     }
 
     /** What administrators set in the website's staff panel. bancho.jar stores it, SettingsRepository reads it. */

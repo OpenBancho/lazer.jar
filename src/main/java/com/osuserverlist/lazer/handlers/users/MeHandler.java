@@ -8,6 +8,9 @@ import com.osuserverlist.lazer.config.ServerConfig;
 import com.osuserverlist.lazer.database.DatabaseManager;
 import com.osuserverlist.lazer.models.User;
 import com.osuserverlist.lazer.models.UserStatistics;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.javalin.http.Context;
 import io.javalin.http.Handler;
 import org.jetbrains.annotations.NotNull;
@@ -35,7 +38,7 @@ public class MeHandler implements Handler {
         }
 
         String token = authHeader.substring(7).trim();
-        TokenStore.TokenData tokenData = authService.resolveToken(token);
+        TokenStore.TokenData tokenData = authService.resolveUnverifiedToken(token);
         if (tokenData == null) {
             sendUnauthorized(ctx, "Invalid or expired access token.");
             return;
@@ -64,9 +67,28 @@ public class MeHandler implements Handler {
         UserRepository.ScoreCounts scoreCounts = databaseManager.users().findScoreCounts(user.id, mode);
         Map<String, Object> resp = UserResponseBuilder.buildUserResponse(user, stats, mode, config, followerCount, scoreCounts, true);
         ProfileExtras.enrich(resp, user, stats, mode);
+        if (tokenData.awaitingCode) resp.put("session_verification_method", "totp");
         ctx.status(200);
         ctx.contentType("application/json");
         ctx.json(resp);
+    }
+
+    /** PUT /api/v2/me/options: the settings the game keeps on the server. Answers like GET /me. */
+    public void handleOptions(@NotNull Context ctx) throws Exception {
+        User user = authService.caller(ctx);
+        if (user == null) {
+            sendUnauthorized(ctx, "Invalid or expired access token.");
+            return;
+        }
+        JsonNode friendsOnly;
+        try {
+            friendsOnly = new ObjectMapper().readTree(ctx.body()).path("user").path("pm_friends_only");
+        } catch (JsonProcessingException e) {
+            ctx.status(422).json(Map.of("error", "Invalid JSON"));
+            return;
+        }
+        if (friendsOnly.isBoolean()) databaseManager.users().setPmFriendsOnly(user.id, friendsOnly.asBoolean());
+        handle(ctx);
     }
 
     private void sendUnauthorized(Context ctx, String message) {

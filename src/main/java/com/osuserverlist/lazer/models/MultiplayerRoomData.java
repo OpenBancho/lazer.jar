@@ -60,7 +60,7 @@ public class MultiplayerRoomData {
         public String name = "Multiplayer Room";
         public long playlistItemId = 1;
         public String password = "";
-        public int matchType = 1; // 0 = Playlists, 1 = HeadToHead, 2 = TeamVersus, 3 = Matchmaking
+        public int matchType = 1; // 0 = Playlists, 1 = HeadToHead, 2 = TeamVersus, 3 = Matchmaking (quick play), 4 = RankedPlay
         public int queueMode = 0; // 0 = HostOnly, 1 = AllPlayers, 2 = AllPlayersRoundRobin
         public long autoStartDurationMs = 0;
         public boolean autoSkip = false;
@@ -100,9 +100,16 @@ public class MultiplayerRoomData {
         public final int id;
         public final long timeRemainingMs;
         public final long endsAtMs;
-        public final String type; // "match_start", "force_start", "server_shutting_down"
+        public final String type; // "match_start", "force_start", "server_shutting_down", "quick_play_stage", "ranked_play_stage"
+        /** Of the match, for the last two types. */
+        public final int stage;
 
         public Countdown(int id, long timeRemainingMs, long endsAtMs, String type) {
+            this(id, timeRemainingMs, endsAtMs, type, 0);
+        }
+
+        public Countdown(int id, long timeRemainingMs, long endsAtMs, String type, int stage) {
+            this.stage = stage;
             this.id = id;
             this.timeRemainingMs = timeRemainingMs;
             this.endsAtMs = endsAtMs;
@@ -113,6 +120,8 @@ public class MultiplayerRoomData {
             return switch (type) {
                 case "force_start" -> 1;
                 case "server_shutting_down" -> 2;
+                case "quick_play_stage" -> 3;
+                case "ranked_play_stage" -> 4;
                 default -> 0;
             };
         }
@@ -156,6 +165,8 @@ public class MultiplayerRoomData {
         public long createdAt = System.currentTimeMillis();
         public long lastActivity = System.currentTimeMillis();
         public volatile boolean introSkipPassed = false;
+        /** Only of quick play and ranked play, whose rooms belong to nobody. */
+        public volatile MatchmakingData.MatchState matchState = null;
 
         public Room(long roomId, int hostUserId) {
             this.roomId = roomId;
@@ -245,6 +256,8 @@ public class MultiplayerRoomData {
         public String type;
         public long createdAt = System.currentTimeMillis();
         public Map<String, Object> details = new HashMap<>();
+
+        public RoomEvent() {}
 
         public RoomEvent(long id, long roomId, Integer userId, Long playlistItemId, String type) {
             this.id = id;

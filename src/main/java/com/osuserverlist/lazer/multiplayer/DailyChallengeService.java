@@ -161,11 +161,7 @@ public class DailyChallengeService {
                     score.put("room_id", room.roomId);
                     score.put("playlist_item_id", itemId);
 
-                    multiplayerManager.restoreScore(room.roomId, itemId, score, rs.getInt("user_id"),
-                            score.get("total_score") instanceof Number n ? n.longValue() : 0,
-                            score.get("accuracy") instanceof Number n ? n.doubleValue() : 0,
-                            score.get("max_combo") instanceof Number n ? n.intValue() : 0,
-                            score.get("pp") instanceof Number n ? n.floatValue() : 0f);
+                    multiplayerManager.restoreScore(room.roomId, itemId, score, rs.getInt("user_id"));
                     restored++;
                 }
             }

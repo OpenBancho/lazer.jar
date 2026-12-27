@@ -52,7 +52,9 @@ public final class MultiplayerHubCodec {
         }
 
         // Key 5: MatchState (union tag 0 = TeamVersusRoomState when matchType == 2)
-        if (room.settings.matchType == 2) {
+        if (room.matchState != null) {
+            MatchmakingCodec.packState(packer, room.matchState);
+        } else if (room.settings.matchType == 2) {
             packTeamVersusRoomState(packer);
         } else {
             packer.packNil();
@@ -97,9 +99,11 @@ public final class MultiplayerHubCodec {
         long remainingMs = Math.max(0L, cd.endsAtMs - nowMs);
         packer.packArrayHeader(2);
         packer.packInt(cd.typeTag());
-        packer.packArrayHeader(2);
+        boolean hasStage = cd.typeTag() >= 3;
+        packer.packArrayHeader(hasStage ? 3 : 2);
         packer.packInt(cd.id);
         packer.packLong(remainingMs * 10_000L); // TimeSpan ticks
+        if (hasStage) packer.packInt(cd.stage);
     }
 
     public static void packRoomSettings(MessagePacker packer, RoomSettings s) throws IOException {

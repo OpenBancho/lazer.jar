@@ -50,6 +50,7 @@ public class RoomResponseMapper {
             case 0 -> "playlists";
             case 2 -> "team_versus";
             case 3 -> "matchmaking";
+            case 4 -> "ranked_play";
             default -> "head_to_head";
         });
 
@@ -236,7 +237,6 @@ public class RoomResponseMapper {
         return switch (type.toLowerCase().trim()) {
             case "playlists" -> 0;
             case "team_versus", "teamversus" -> 2;
-            case "matchmaking" -> 3;
             default -> 1;
         };
     }

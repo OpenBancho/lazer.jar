@@ -41,34 +41,24 @@
 ## 📋 Roadmap & TODO
 
 ### 1. Real-time SignalR Hubs (WebSockets)
-- [ ] **SignalR Metadata Hub** (`/signalr/metadata`)
-  - [ ] Real-time online user counter & presence
-  - [ ] Live user status updates (Playing, Editing, Spectating)
-  - [ ] Global server announcements broadcast
-- [ ] **SignalR Spectator Hub** (`/signalr/spectator`)
-  - [ ] Live gameplay frame streaming (`FrameDataBundle`)
-  - [ ] Spectator watching & broadcasting sessions
-  - [ ] Spectator chat channel linking
-- [ ] **SignalR Multiplayer Hub** (`/signalr/multiplayer`)
-  - [ ] Real-time room state synchronization (host, room settings, queue)
-  - [ ] Head-to-Head & Team vs Team matchmaking
-  - [ ] Match start countdowns & real-time load progress tracking
-  - [ ] Match end results synchronization
-- [ ] **SignalR Chat Hub** (`/signalr/chat`)
-  - [ ] Instant WebSocket message delivery (replacing polling)
-  - [ ] Typing indicators and presence in channels
+- [x] **Metadata Hub** (`/signalr/metadata`): who is online and what they are doing, daily challenge
+- [x] **Spectator Hub** (`/signalr/spectator`): live frames, also the source of the stored replays
+- [x] **Notification Hub** (`/signalr/notifications`): chat messages and notifications without polling
+- [x] **Multiplayer Hub** (`/signalr/multiplayer`)
+  - [x] Head-to-Head & Team-VS rooms, queue modes, countdowns, kick, invite
+  - [x] Quick play: up to 8 players, 5 rounds, points per place
+  - [x] Ranked play: 1 against 1 with cards, life and a rating per mode, plus duels that leave the rating alone
+- [ ] Typing indicators in chat
+
+Quick play and ranked play pick their maps from the ranked and approved ones in the table `maps` (30 seconds to 5 minutes long), around the
+difficulty the players are used to. A mode is only offered once there are 20 of them.
 
 ---
 
 ### 2. Multiplayer & Playlists REST API
-- [ ] **Room Management** (`/api/v2/rooms`)
-  - [ ] Room listing with filtering (Open, In-Progress, Ended)
-  - [ ] Room creation, password protection, and privacy settings
-  - [ ] Joining & leaving rooms via REST endpoints
-- [ ] **Playlists & Matchmaking**
-  - [ ] Playlist queue management (adding/removing beatmaps)
-  - [ ] Multi-beatmap playlist score aggregation
-  - [ ] Room history & match score storage
+- [x] **Rooms** (`/api/v2/rooms`): listing, creation, passwords, joining & leaving
+- [x] **Playlists**: several maps, attempts, leaderboards, single scores. They outlive a restart (tables `lazer_rooms`, `lazer_room_scores`)
+- [ ] History of finished live matches
 
 ---
 
@@ -103,12 +93,15 @@
   - [x] Comment upvotes (pinned comments: stored, no endpoint yet)
   - [x] The website comments for a player with a service key (`STAFF_API_KEYS`) and `X-Acting-User: <id>`
 - [ ] **Beatmap Discussions & Mapping**
+  - [x] Uploading and updating own maps from the editor (`/beatmap-submission/*`, handed on to `bancho.jar` at `BANCHO_URL`)
   - [ ] Mapping modding discussions (`/api/v2/beatmapsets/discussions`)
   - [ ] Kudosu balance transactions & awarding
 
 ---
 
 ### 5. Tournaments & Client Verification
+- [x] Two-factor codes for logins and sessions (`/api/v2/session/verify`), shared with the website
+- [x] Reports to the staff (`/api/v2/reports`) and screenshots (`/api/v2/screenshots`, kept in `SCREENSHOTS_DIR`)
 - [ ] **Client Security & Anticheat Token**
   - [ ] Hardware ID / client verification integration (aligned with `ClientVerificationHandler`)
   - [ ] Client version checking & enforcement (`/api/v2/updates`)

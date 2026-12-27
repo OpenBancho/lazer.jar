@@ -142,6 +142,8 @@ public class RoomHandler implements Handler {
         if (!"normal".equalsIgnoreCase(category) && !"realtime".equalsIgnoreCase(category)) {
             category = "normal";
         }
+        // Every playlist has an end: the game offers three months at most
+        duration = Math.clamp(duration, 1, 93 * 24 * 60);
         if (name.length() > 100) name = name.substring(0, 100);
         if (password.length() > 64) password = password.substring(0, 64);
         if (playlistItems.size() > 50) playlistItems = new ArrayList<>(playlistItems.subList(0, 50));
@@ -219,7 +221,7 @@ public class RoomHandler implements Handler {
             } catch (Exception ignored) {}
         }
 
-        Room room = multiplayerManager.joinRoom(roomId, authUserId, password);
+        Room room = multiplayerManager.isPartOfMatch(roomId, authUserId) ? null : multiplayerManager.joinRoom(roomId, authUserId, password);
         if (room == null) {
             ctx.status(403).json(Map.of("error", "Cannot join room (incorrect password, room full, or room closed)"));
             return;
@@ -235,7 +237,7 @@ public class RoomHandler implements Handler {
         String idParam = ctx.pathParam("room_id");
         long roomId = RoomResponseMapper.parseLongSafe(idParam);
 
-        if (authUserId > 0) {
+        if (authUserId > 0 && !multiplayerManager.isPartOfMatch(roomId, authUserId)) {
             multiplayerManager.leaveRoom(roomId, authUserId);
         }
         ctx.status(200).json(Map.of("success", true));
@@ -460,17 +462,37 @@ public class RoomHandler implements Handler {
         }
 
         List<Map<String, Object>> scores = multiplayerManager.getPlaylistScores(roomId, playlistItemId);
-        for (int i = 0; i < scores.size(); i++) {
-            Map<String, Object> sc = scores.get(i);
-            if (scoreUserId(sc) == target.id) {
-                Map<String, Object> indexed = new LinkedHashMap<>();
-                indexed.put("position", i + 1);
-                indexed.put("score", sc);
-                ctx.status(200).json(indexed);
+        for (Map<String, Object> sc : scores) {
+            if (scoreUserId(sc) == target.id && sc.get("id") instanceof Number id) {
+                ctx.status(200).json(scoreWithNeighbours(scores, id.longValue()));
                 return;
             }
         }
         ctx.status(404).json(Map.of("error", "Score not found"));
+    }
+
+    /** GET /api/v2/rooms/{room_id}/playlist/{playlist_id}/scores/{score_id} */
+    public void handleGetPlaylistScore(@NotNull Context ctx) {
+        long roomId = RoomResponseMapper.parseLongSafe(ctx.pathParam("room_id"));
+        long playlistItemId = RoomResponseMapper.parseLongSafe(ctx.pathParam("playlist_id"));
+        Map<String, Object> score = scoreWithNeighbours(multiplayerManager.getPlaylistScores(roomId, playlistItemId),
+                RoomResponseMapper.parseLongSafe(ctx.pathParam("score_id")));
+        if (score == null) {
+            ctx.status(404).json(Map.of("error", "Score not found"));
+            return;
+        }
+        ctx.status(200).json(score);
+    }
+
+    /** A score as the results screen of the game wants it: with its place and the scores next to it. Null when it is not there. */
+    static Map<String, Object> scoreWithNeighbours(List<Map<String, Object>> scores, long scoreId) {
+        Map<String, Object> around = sliceAround(scores, scoreId, 10);
+        if (around == null) return null;
+        int position = (int) around.get("position");
+        Map<String, Object> score = new LinkedHashMap<>(scores.get(position - 1));
+        score.put("position", position);
+        score.put("scores_around", Map.of("higher", around.get("higher"), "lower", around.get("lower")));
+        return score;
     }
 
     /** GET /api/v2/rooms/{room_id}/playlist/{playlist_id}/scores/{score_id}/around */

@@ -282,6 +282,47 @@ public class BeatmapRepository {
         }
     }
 
+    /** Whether players submitted this set to this server. */
+    public boolean isSubmitted(int setId) {
+        try (Connection conn = db.getConnection();
+             PreparedStatement stmt = conn.prepareStatement("SELECT 1 FROM bss_mapsets WHERE set_id = ? AND active = 1")) {
+            stmt.setInt(1, setId);
+            try (ResultSet rs = stmt.executeQuery()) {
+                return rs.next();
+            }
+        } catch (SQLException e) {
+            logger.error("Error looking up submitted set {}: {}", setId, e.getMessage());
+            return false;
+        }
+    }
+
+    /** The newest sets players submitted to this server. @param creatorId 0 for everybody's */
+    public List<Integer> findSubmittedSetIds(String query, int mode, List<Integer> statuses, int creatorId) {
+        List<Integer> ids = new ArrayList<>();
+        if (statuses.isEmpty()) return ids;
+        String sql = "SELECT m.set_id FROM maps m JOIN bss_mapsets s ON s.set_id = m.set_id AND s.active = 1"
+                + " WHERE m.status IN (" + String.join(",", Collections.nCopies(statuses.size(), "?")) + ")"
+                + " AND (? < 0 OR m.mode = ?) AND (? = 0 OR s.creator_id = ?)"
+                + " AND CONCAT_WS(' ', m.artist, m.title, m.creator, m.version) LIKE ?"
+                + " GROUP BY m.set_id ORDER BY MAX(m.last_update) DESC LIMIT 20";
+        try (Connection conn = db.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(sql)) {
+            int p = 1;
+            for (int status : statuses) stmt.setInt(p++, status);
+            stmt.setInt(p++, mode);
+            stmt.setInt(p++, mode);
+            stmt.setInt(p++, creatorId);
+            stmt.setInt(p++, creatorId);
+            stmt.setString(p, "%" + (query == null ? "" : query.trim()) + "%");
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) ids.add(rs.getInt(1));
+            }
+        } catch (SQLException e) {
+            logger.error("Error searching submitted beatmapsets: {}", e.getMessage());
+        }
+        return ids;
+    }
+
     public List<Integer> findBeatmapsetIdsLocal(String query, int mode, int status, int limit, int offset) {
         StringBuilder sql = new StringBuilder("""
                 SELECT set_id

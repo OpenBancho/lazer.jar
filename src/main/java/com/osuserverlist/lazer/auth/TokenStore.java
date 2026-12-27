@@ -17,7 +17,11 @@ public class TokenStore {
     private static final Logger logger = LoggerFactory.getLogger(TokenStore.class);
     private static final SecureRandom RANDOM = new SecureRandom();
 
+    /** The same number as TwoFactorService.MAX_ATTEMPTS in bancho.jar, which counts under the same key. */
+    private static final int MAX_CODE_ATTEMPTS = 10;
+
     private JedisPool jedisPool;
+    private final RateLimiter codeAttempts = new RateLimiter(MAX_CODE_ATTEMPTS, 3_600_000L);
     private final Map<String, TokenData> memoryAccessTokens = new ConcurrentHashMap<>();
     private final Map<String, TokenData> memoryRefreshTokens = new ConcurrentHashMap<>();
     private final Map<Integer, Set<String>> memoryUserAccessTokens = new ConcurrentHashMap<>();
@@ -30,6 +34,8 @@ public class TokenStore {
         public final String scope;
         public final long expiresAt;
         public String associatedRefreshToken;
+        /** The password was right, but the account has an authenticator and no code was given yet. */
+        public volatile boolean awaitingCode;
 
         public TokenData(int userId, String username, int privileges, String scope, long expiresAt) {
             this.userId = userId;
@@ -116,6 +122,11 @@ public class TokenStore {
     }
 
     public TokenPair issue(int userId, String username, int privileges, String scope) {
+        return issue(userId, username, privileges, scope, false);
+    }
+
+    /** @param awaitingCode the pair opens nothing until {@link #confirmCode} */
+    public TokenPair issue(int userId, String username, int privileges, String scope, boolean awaitingCode) {
         String accessToken = generateRandomString(32);
         String refreshToken = generateRandomString(32);
         long expiresIn = 86400; // 24 hours
@@ -123,6 +134,7 @@ public class TokenStore {
 
         TokenData data = new TokenData(userId, username, privileges, scope != null ? scope : "*", expiresAt);
         data.associatedRefreshToken = refreshToken;
+        data.awaitingCode = awaitingCode;
 
         if (jedisPool != null) {
             try (Jedis jedis = jedisPool.getResource()) {
@@ -132,7 +144,9 @@ public class TokenStore {
                         "userId", String.valueOf(userId),
                         "username", username,
                         "privileges", String.valueOf(privileges),
-                        "scope", data.scope
+                        "scope", data.scope,
+                        "refreshToken", refreshToken,
+                        "awaitingCode", String.valueOf(awaitingCode)
                 ));
                 jedis.expire(accessKey, expiresIn);
 
@@ -140,7 +154,8 @@ public class TokenStore {
                         "userId", String.valueOf(userId),
                         "username", username,
                         "privileges", String.valueOf(privileges),
-                        "scope", data.scope
+                        "scope", data.scope,
+                        "awaitingCode", String.valueOf(awaitingCode)
                 ));
                 jedis.expire(refreshKey, expiresIn * 30);
 
@@ -166,6 +181,60 @@ public class TokenStore {
         memoryRefreshTokens.put(refreshToken, data);
         memoryUserAccessTokens.computeIfAbsent(userId, k -> ConcurrentHashMap.newKeySet()).add(accessToken);
         memoryUserRefreshTokens.computeIfAbsent(userId, k -> ConcurrentHashMap.newKeySet()).add(refreshToken);
+    }
+
+    /** Opens a pair that was waiting for its code. */
+    public boolean confirmCode(String accessToken) {
+        if (jedisPool != null) {
+            try (Jedis jedis = jedisPool.getResource()) {
+                String accessKey = "bjar:oauth:access:" + accessToken;
+                String refreshToken = jedis.hget(accessKey, "refreshToken");
+                if (refreshToken != null) {
+                    // only while they exist: a write would bring back an expired token that never ends
+                    String refreshKey = "bjar:oauth:refresh:" + refreshToken;
+                    if (jedis.exists(refreshKey)) jedis.hset(refreshKey, "awaitingCode", "false");
+                    if (!jedis.exists(accessKey)) return false;
+                    jedis.hset(accessKey, "awaitingCode", "false");
+                    return true;
+                }
+            } catch (Exception e) {
+                logger.warn("Could not confirm a 2FA login in Redis: {}", e.getMessage());
+            }
+        }
+        // the refresh token holds the same object
+        TokenData data = memoryAccessTokens.get(accessToken);
+        if (data == null) return false;
+        data.awaitingCode = false;
+        return true;
+    }
+
+    /** Counts a try at a 2FA code, together with bancho.jar; false when the account has none left this hour. */
+    public boolean countCodeAttempt(int userId) {
+        if (jedisPool != null) {
+            try (Jedis jedis = jedisPool.getResource()) {
+                String key = "bjar:2fa:attempts:user:" + userId;
+                long attempts = jedis.incr(key);
+                if (attempts == 1) jedis.expire(key, 3600);
+                return attempts <= MAX_CODE_ATTEMPTS;
+            } catch (Exception e) {
+                logger.warn("Could not count a 2FA attempt in Redis: {}", e.getMessage());
+            }
+        }
+        String key = "user:" + userId;
+        if (codeAttempts.isBlocked(key)) return false;
+        codeAttempts.recordFailure(key);
+        return true;
+    }
+
+    public void clearCodeAttempts(int userId) {
+        if (jedisPool != null) {
+            try (Jedis jedis = jedisPool.getResource()) {
+                jedis.del("bjar:2fa:attempts:user:" + userId);
+            } catch (Exception e) {
+                logger.warn("Could not clear 2FA attempts in Redis: {}", e.getMessage());
+            }
+        }
+        codeAttempts.reset("user:" + userId);
     }
 
     public boolean revokeAccessToken(String accessToken) {
@@ -263,7 +332,9 @@ public class TokenStore {
                     String username = map.getOrDefault("username", "");
                     int priv = Integer.parseInt(map.getOrDefault("privileges", "1"));
                     String scope = map.getOrDefault("scope", "*");
-                    return new TokenData(userId, username, priv, scope, System.currentTimeMillis() + 3600000);
+                    TokenData data = new TokenData(userId, username, priv, scope, System.currentTimeMillis() + 3600000);
+                    data.awaitingCode = Boolean.parseBoolean(map.get("awaitingCode"));
+                    return data;
                 }
             } catch (Exception e) {
                 logger.debug("Redis resolve failed: {}", e.getMessage());
@@ -301,6 +372,7 @@ public class TokenStore {
                     int priv = Integer.parseInt(map.getOrDefault("privileges", "1"));
                     String scope = map.getOrDefault("scope", "*");
                     data = new TokenData(userId, username, priv, scope, 0);
+                    data.awaitingCode = Boolean.parseBoolean(map.get("awaitingCode"));
                     jedis.del(refreshKey);
                     jedis.srem("bjar:oauth:user:" + userId + ":refresh", refreshToken);
                 }
@@ -320,7 +392,7 @@ public class TokenStore {
         if (data != null) {
             String username = freshUsername != null ? freshUsername : data.username;
             int privileges = freshPrivileges != null ? freshPrivileges : data.privileges;
-            return issue(data.userId, username, privileges, data.scope);
+            return issue(data.userId, username, privileges, data.scope, data.awaitingCode);
         }
 
         return null;

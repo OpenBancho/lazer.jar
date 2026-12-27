@@ -43,7 +43,18 @@ public class MultiplayerManager {
 
     /** Asked to keep a score of a daily challenge room, so that the leaderboard outlives the room (and a restart of the server). */
     public interface ScorePersister {
-        void persist(Room room, long playlistItemId, Map<String, Object> scoreMap, int userId);
+        void persist(Room room, long playlistItemId, Map<String, Object> scoreMap, int userId) throws Exception;
+    }
+
+    /** Playlists of players. Like the daily challenge they end by the clock, but they have a host. */
+    static boolean isPlaylist(Room room) {
+        return room.settings.matchType == 0 && !isServerOwned(room);
+    }
+
+    private volatile ScorePersister playlistScorePersister;
+
+    public void setPlaylistScorePersister(ScorePersister persister) {
+        this.playlistScorePersister = persister;
     }
 
     private volatile ScorePersister scorePersister;
@@ -105,7 +116,7 @@ public class MultiplayerManager {
     private static final long ENDED_ROOM_TTL_MS = 60L * 60 * 1000;
     private static final long SCORE_TOKEN_TTL_MS = 60L * 60 * 1000;
 
-    private void pruneExpired() {
+    void pruneExpired() {
         long cutoff = System.currentTimeMillis() - ENDED_ROOM_TTL_MS;
         rooms.entrySet().removeIf(entry -> {
             Room r = entry.getValue();
@@ -202,8 +213,39 @@ public class MultiplayerManager {
         return createRoom(hostUserId, name, password, matchType, queueMode, null, null, List.of(item), category);
     }
 
+    /** Puts a room of before the last restart back. New rooms, items and events get higher ids. */
+    void restoreRoom(RoomStore.Saved saved) {
+        Room room = new Room(saved.id(), saved.hostId());
+        room.category = saved.category();
+        room.settings = saved.settings();
+        room.name = room.settings.name;
+        if (saved.closed()) room.state = RoomState.CLOSED;
+        room.playlist.addAll(saved.playlist());
+        room.recentParticipants.addAll(saved.participants());
+        room.duration = saved.duration();
+        room.maxAttempts = saved.maxAttempts();
+        room.startsAt = saved.startsAt();
+        room.endsAt = saved.endsAt();
+        room.createdAt = saved.createdAt();
+        room.lastActivity = saved.lastActivity();
+
+        rooms.put(room.roomId, room);
+        roomEvents.put(room.roomId, new CopyOnWriteArrayList<>(saved.events()));
+        nextRoomId.accumulateAndGet(room.roomId + 1, Math::max);
+        for (PlaylistItem item : saved.playlist()) nextPlaylistItemId.accumulateAndGet(item.id + 1, Math::max);
+        for (RoomEvent event : saved.events()) nextEventId.accumulateAndGet(event.id + 1, Math::max);
+    }
+
     public Room getRoom(long roomId) {
         return rooms.get(roomId);
+    }
+
+    /** Whether the room, or the one the user is in now, is that of a quick play or ranked play match. Those are only entered and left over the hub. */
+    public boolean isPartOfMatch(long roomId, int userId) {
+        Room room = rooms.get(roomId);
+        Long current = userActiveRoom.get(userId);
+        Room currentRoom = current != null ? rooms.get(current) : null;
+        return (room != null && room.matchState != null) || (currentRoom != null && currentRoom.matchState != null);
     }
 
     public Long getUserCurrentRoomId(int userId) {
@@ -218,6 +260,10 @@ public class MultiplayerManager {
         List<Room> result = new ArrayList<>();
 
         for (Room room : rooms.values()) {
+            // Only its players have any use for the room of a quick play or ranked play match
+            if (room.matchState != null && !"participated".equalsIgnoreCase(mode)) {
+                continue;
+            }
             // Filter category
             if (category != null && !category.equalsIgnoreCase("all") && !category.isBlank()) {
                 if (!room.category.equalsIgnoreCase(category)) {
@@ -280,8 +326,8 @@ public class MultiplayerManager {
             }
         }
 
-        // Enforce room participant cap
-        if (room.settings.maxParticipants != null && room.settings.maxParticipants > 0
+        // Enforce room participant cap. Only live rooms have one
+        if (!isPlaylist(room) && !isServerOwned(room) && room.settings.maxParticipants != null && room.settings.maxParticipants > 0
                 && !room.users.containsKey(userId) && room.users.size() >= room.settings.maxParticipants) {
             return null;
         }
@@ -298,8 +344,8 @@ public class MultiplayerManager {
             room.recentParticipants.add(userId);
             userActiveRoom.put(userId, roomId);
 
-            // If no host, assign new user as host. Not in the daily challenge: that room is the server's, it has no host.
-            if (!isServerOwned(room) && (room.hostUserId <= 0 || !room.users.containsKey(room.hostUserId))) {
+            // If no host, assign new user as host. Not in the daily challenge, which has none, and a playlist keeps the one who made it.
+            if (!isServerOwned(room) && !isPlaylist(room) && room.matchState == null && (room.hostUserId <= 0 || !room.users.containsKey(room.hostUserId))) {
                 room.hostUserId = userId;
             }
 
@@ -324,8 +370,13 @@ public class MultiplayerManager {
             logger.info("User {} left room {}", userId, roomId);
         }
 
-        // The daily challenge stays open until its day ends, whoever comes and goes: closing it would throw its leaderboard away.
-        if (isServerOwned(room)) {
+        // The daily challenge and playlists stay open until their time is up, whoever comes and goes.
+        if (isServerOwned(room) || isPlaylist(room)) {
+            return removed;
+        }
+
+        if (room.matchState != null) {
+            if (room.users.isEmpty()) closeRoom(roomId, 0);
             return removed;
         }
 
@@ -510,6 +561,10 @@ public class MultiplayerManager {
         list.add(event);
     }
 
+    List<RoomEvent> getRoomEvents(long roomId) {
+        return roomEvents.getOrDefault(roomId, List.of());
+    }
+
     public List<RoomEvent> getRoomEvents(long roomId, Integer after, Integer before, int limit) {
         List<RoomEvent> list = roomEvents.get(roomId);
         if (list == null) return Collections.emptyList();
@@ -558,6 +613,14 @@ public class MultiplayerManager {
         recordScore(roomId, playlistItemId, scoreMap, userId, totalScore, accuracy, maxCombo, pp, false);
     }
 
+    void restoreScore(long roomId, long playlistItemId, Map<String, Object> score, int userId) {
+        restoreScore(roomId, playlistItemId, score, userId,
+                score.get("total_score") instanceof Number n ? n.longValue() : 0,
+                score.get("accuracy") instanceof Number n ? n.doubleValue() : 0,
+                score.get("max_combo") instanceof Number n ? n.intValue() : 0,
+                score.get("pp") instanceof Number n ? n.floatValue() : 0f);
+    }
+
     private void recordScore(long roomId, long playlistItemId, Map<String, Object> scoreMap, int userId,
                              long totalScore, double accuracy, int maxCombo, float pp, boolean live) {
         Map<Long, List<Map<String, Object>>> roomScoreMap = roomScores.computeIfAbsent(roomId, k -> new ConcurrentHashMap<>());
@@ -600,12 +663,11 @@ public class MultiplayerManager {
         stats.totalPp += pp;
 
         Room room = rooms.get(roomId);
-        if (room != null) {
-            room.lastActivity = System.currentTimeMillis();
-        }
-
         if (!live) {
             return;
+        }
+        if (room != null) {
+            room.lastActivity = System.currentTimeMillis();
         }
 
         addEvent(roomId, userId, playlistItemId, "score_submitted", Map.of(
@@ -614,9 +676,11 @@ public class MultiplayerManager {
                 "accuracy", accuracy
         ));
 
-        ScorePersister persister = scorePersister;
+        ScorePersister persister = room == null ? null
+                : isServerOwned(room) ? scorePersister
+                : isPlaylist(room) ? playlistScorePersister : null;
 
-        if (persister != null && room != null && isServerOwned(room)) {
+        if (persister != null) {
             try {
                 persister.persist(room, playlistItemId, scoreMap, userId);
             } catch (Exception e) {
@@ -752,6 +816,8 @@ public class MultiplayerManager {
 
     private void populateBeatmapDetails(PlaylistItem item) {
         if (databaseManager == null) return;
+        // already known, as with the maps of matchmaking
+        if (item.beatmapId > 0 && item.starRating > 0 && item.beatmapChecksum != null && !item.beatmapChecksum.isBlank()) return;
         BeatmapRecord br = null;
         if (item.beatmapId > 0) {
             br = databaseManager.beatmaps().findBeatmapById(item.beatmapId);

@@ -1,10 +1,12 @@
 package com.osuserverlist.lazer.handlers.chat;
 
+import com.osuserverlist.lazer.handlers.system.ReportHandler;
 import com.osuserverlist.lazer.handlers.users.UserResponseBuilder;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.osuserverlist.lazer.auth.AuthService;
+import com.osuserverlist.lazer.auth.RateLimiter;
 import com.osuserverlist.lazer.auth.TokenStore;
 import com.osuserverlist.lazer.config.ServerConfig;
 import com.osuserverlist.lazer.database.DatabaseManager;
@@ -239,6 +241,10 @@ public class ChatHandler implements Handler {
             ctx.status(403).json(Map.of("error", "You cannot send messages right now"));
             return;
         }
+        if (isSpam(messages, user)) {
+            ctx.status(429).json(Map.of("error", "You are writing too fast. Wait a few seconds."));
+            return;
+        }
 
         // Only public channels, or channels the user is a member of.
         if (!canAccessChannel(user.id, channelId)) {
@@ -249,7 +255,8 @@ public class ChatHandler implements Handler {
         int[] pmPair = pmPairsByChannel.get(channelId);
         if (pmPair != null) {
             int otherId = pmPair[0] == user.id ? pmPair[1] : pmPair[0];
-            if (isBlockedEitherWay(user.id, otherId)) {
+            User other = databaseManager.users().findUserById(otherId);
+            if (other == null || isBlockedEitherWay(user.id, otherId) || !acceptsMessages(other, user)) {
                 ctx.status(403).json(Map.of("error", "Cannot send message to this user"));
                 return;
             }
@@ -275,6 +282,10 @@ public class ChatHandler implements Handler {
         }
         if ((user.privileges & 1) == 0 || user.silenceEnd > System.currentTimeMillis() / 1000) {
             ctx.status(403).json(Map.of("error", "You cannot send messages right now"));
+            return;
+        }
+        if (isSpam(messages, user)) {
+            ctx.status(429).json(Map.of("error", "You are writing too fast. Wait a few seconds."));
             return;
         }
 
@@ -314,7 +325,7 @@ public class ChatHandler implements Handler {
             ctx.status(404).json(Map.of("error", "Target user not found"));
             return;
         }
-        if (isBlockedEitherWay(user.id, targetId)) {
+        if (isBlockedEitherWay(user.id, targetId) || !acceptsMessages(target, user)) {
             ctx.status(403).json(Map.of("error", "Cannot send message to this user"));
             return;
         }
@@ -589,6 +600,40 @@ public class ChatHandler implements Handler {
         userJoinedChannels.computeIfAbsent(userA, k -> ConcurrentHashMap.newKeySet()).add(channelId);
         userJoinedChannels.computeIfAbsent(userB, k -> ConcurrentHashMap.newKeySet()).add(channelId);
         return channelId;
+    }
+
+    private boolean acceptsMessages(User target, User sender) {
+        return acceptsMessages(target, target.pmFriendsOnly ? databaseManager.users().findFriendUserIds(target.id) : List.of(), sender);
+    }
+
+    private final RateLimiter messages = newMessageLimit();
+
+    static RateLimiter newMessageLimit() {
+        return new RateLimiter(10, 5_000L);
+    }
+
+    /** Counts a message. True when its writer sent too many at once. */
+    static boolean isSpam(RateLimiter messages, User user) {
+        if ((user.privileges & AuthService.STAFF_MASK) != 0) return false;
+        String key = "user:" + user.id;
+        if (messages.isBlocked(key)) return true;
+        messages.recordFailure(key);
+        return false;
+    }
+
+    static boolean acceptsMessages(User target, List<Integer> friends, User sender) {
+        return !target.pmFriendsOnly || friends.contains(sender.id) || (sender.privileges & AuthService.STAFF_MASK) != 0;
+    }
+
+    /** A message somebody reports, if they could read it at all. */
+    public ReportHandler.Subject findMessage(long messageId, int readerId) {
+        for (Map<String, Object> message : allMessages) {
+            if (((Number) message.get("message_id")).longValue() == messageId) {
+                return canAccessChannel(readerId, (int) message.get("channel_id"))
+                        ? new ReportHandler.Subject((int) message.get("sender_id"), (String) message.get("content")) : null;
+            }
+        }
+        return null;
     }
 
     private boolean isBlockedEitherWay(int a, int b) {

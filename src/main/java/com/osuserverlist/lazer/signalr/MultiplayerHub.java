@@ -3,6 +3,7 @@ package com.osuserverlist.lazer.signalr;
 import com.osuserverlist.lazer.auth.AuthService;
 import com.osuserverlist.lazer.auth.TokenStore;
 import com.osuserverlist.lazer.database.DatabaseManager;
+import com.osuserverlist.lazer.database.MatchmakingRepository;
 import com.osuserverlist.lazer.models.MultiplayerRoomData.PlaylistItem;
 import com.osuserverlist.lazer.models.MultiplayerRoomData.Room;
 import com.osuserverlist.lazer.multiplayer.MultiplayerManager;
@@ -99,9 +100,16 @@ public class MultiplayerHub {
 
     public MultiplayerHub(AuthService authService, DatabaseManager databaseManager,
                           MultiplayerManager multiplayerManager, OnlineManager onlineManager) {
+        this(authService, multiplayerManager, onlineManager, databaseManager != null ? databaseManager.matchmaking() : null);
+        this.scheduler.scheduleWithFixedDelay(() -> actions.matchmaking().tick(System.currentTimeMillis()), 1, 1, TimeUnit.SECONDS);
+    }
+
+    /** Without the clock of matchmaking, which the tests turn themselves. */
+    MultiplayerHub(AuthService authService, MultiplayerManager multiplayerManager, OnlineManager onlineManager,
+                   MatchmakingRepository matchmakingRepository) {
         this.authService = authService;
         this.onlineManager = onlineManager;
-        this.actions = new MultiplayerHubActions(this, multiplayerManager);
+        this.actions = new MultiplayerHubActions(this, multiplayerManager, matchmakingRepository);
 
         this.scheduler.scheduleAtFixedRate(this::broadcastPing, 5, 5, TimeUnit.SECONDS);
     }
@@ -153,18 +161,20 @@ public class MultiplayerHub {
         }
         ClientSession session = new ClientSession(ctx, userId);
         sessions.put(ctx.sessionId(), session);
-        userSessions.put(userId, session);
+        register(session);
         onlineManager.markUserActive(userId);
         logger.info("User {} connected to MultiplayerHub [{}]", userId, ctx.sessionId());
+    }
+
+    void register(ClientSession session) {
+        userSessions.put(session.userId, session);
     }
 
     public void disconnectUser(int userId) {
         ClientSession s = userSessions.remove(userId);
         if (s == null) return;
         sessions.remove(s.ws.sessionId());
-        if (s.currentRoomId > 0) {
-            actions.handleUserLeaveRoom(s.currentRoomId, userId);
-        }
+        actions.disconnected(s);
         try {
             s.ws.closeSession(4401, "Account restricted");
         } catch (Exception ignored) {}
@@ -174,9 +184,7 @@ public class MultiplayerHub {
         ClientSession session = sessions.remove(ctx.sessionId());
         if (session != null && session.userId > 0) {
             boolean removed = userSessions.remove(session.userId, session);
-            if (removed && session.currentRoomId > 0) {
-                actions.handleUserLeaveRoom(session.currentRoomId, session.userId);
-            }
+            if (removed) actions.disconnected(session);
             logger.info("User {} disconnected from MultiplayerHub [{}]", session.userId, ctx.sessionId());
         }
     }
@@ -331,6 +339,10 @@ public class MultiplayerHub {
     }
 
     void sendRoomCompletion(ClientSession session, String invocationId, Room room) {
+        sendCompletion(session, invocationId, packer -> packMultiplayerRoom(packer, room));
+    }
+
+    void sendCompletion(ClientSession session, String invocationId, InvocationEncoder result) {
         try {
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
             MessagePacker packer = MessagePack.newDefaultPacker(baos);
@@ -340,12 +352,12 @@ public class MultiplayerHub {
             packer.packMapHeader(0);
             packer.packString(invocationId);
             packer.packInt(3);
-            packMultiplayerRoom(packer, room);
+            result.encode(packer);
 
             packer.close();
             session.sendBinary(encodeLengthPrefixed(baos.toByteArray()));
         } catch (Exception e) {
-            logger.debug("Failed to send room completion: {}", e.getMessage());
+            logger.debug("Failed to send completion: {}", e.getMessage());
         }
     }
 

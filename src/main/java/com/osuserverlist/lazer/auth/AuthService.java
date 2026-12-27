@@ -46,7 +46,7 @@ public class AuthService {
         return match;
     }
 
-    private static String bearerToken(Context ctx) {
+    public static String bearerToken(Context ctx) {
         String header = ctx.header("Authorization");
         return header != null && header.regionMatches(true, 0, "Bearer ", 0, 7) ? header.substring(7).trim() : null;
     }
@@ -132,17 +132,22 @@ public class AuthService {
         return user;
     }
 
-    /** The account is already online in the stable client, which got in first. */
-    public static class AccountInUseException extends RuntimeException {
-        public AccountInUseException(String message) {
+    /** The password is right, but the player may not come in now. The message says why. */
+    public static class LoginRefusedException extends RuntimeException {
+        public LoginRefusedException(String message) {
             super(message);
         }
+    }
+
+    /** Same rule as on bancho.jar, see EmailVerification there. */
+    static boolean awaitsEmail(User user) {
+        return !user.emailVerified && (user.privileges & VERIFIED) == 0;
     }
 
     private void requireNotInStable(int userId, String username) {
         if (tokenStore.isBanchoOnline(userId)) {
             logger.info("Login of '{}' refused: the account is online in the stable client", username);
-            throw new AccountInUseException("This account is already online in the osu! stable client. Close it and try again.");
+            throw new LoginRefusedException("This account is already online in the osu! stable client. Close it and try again.");
         }
     }
 
@@ -170,6 +175,9 @@ public class AuthService {
             return null;
         }
 
+        if (awaitsEmail(user)) {
+            throw new LoginRefusedException("Confirm your email address first: open the link we sent you. Log in on the website to get a new one.");
+        }
         requireNotInStable(user.id, user.name);
 
         logger.info("User '{}' (id: {}) successfully authenticated", user.name, user.id);
@@ -184,7 +192,8 @@ public class AuthService {
             privileges |= VERIFIED;
         }
 
-        return tokenStore.issue(user.id, user.name, privileges, scope);
+        boolean awaitingCode = databaseManager.users().findTotpSecret(user.id) != null;
+        return tokenStore.issue(user.id, user.name, privileges, scope, awaitingCode);
     }
 
     public TokenStore.TokenPair authenticateRefresh(String refreshToken) {
@@ -218,7 +227,14 @@ public class AuthService {
         return a || r;
     }
 
+    /** Whose token this is, or null. A login that still waits for its 2FA code does not count. */
     public TokenStore.TokenData resolveToken(String bearerToken) {
+        TokenStore.TokenData data = tokenStore.resolve(bearerToken);
+        return data == null || data.awaitingCode ? null : data;
+    }
+
+    /** The same, including logins without their 2FA code. Only for telling the player that one is needed, and for checking it. */
+    public TokenStore.TokenData resolveUnverifiedToken(String bearerToken) {
         return tokenStore.resolve(bearerToken);
     }
 

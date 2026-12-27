@@ -11,6 +11,16 @@ import com.osuserverlist.lazer.models.User;
 
 class AuthServiceTest {
 
+    @Test
+    void anUnconfirmedAddressKeepsOnlyUnverifiedAccountsOut() {
+        com.osuserverlist.lazer.models.User user = new com.osuserverlist.lazer.models.User();
+        org.junit.jupiter.api.Assertions.assertFalse(AuthService.awaitsEmail(user));
+        user.emailVerified = false;
+        org.junit.jupiter.api.Assertions.assertTrue(AuthService.awaitsEmail(user));
+        user.privileges = 3;
+        org.junit.jupiter.api.Assertions.assertFalse(AuthService.awaitsEmail(user));
+    }
+
     private static final String KEY = "0123456789abcdef01234567";
 
     @Test

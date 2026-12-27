@@ -22,6 +22,10 @@ public class User {
     public String profileColor;
     /** Colour of the profile's panels as #rrggbb. */
     public String profileColorSecondary;
+    /** Only friends and staff may send private messages. */
+    public boolean pmFriendsOnly;
+    /** False only for a new account that has not opened the link of its verification mail yet. bancho.jar sends it. */
+    public boolean emailVerified = true;
     public Team team;
 
     /** The clan of a player; the game calls it a team. */

@@ -73,7 +73,7 @@ public class UserResponseBuilder {
         root.put("is_supporter", isSupporter);
         root.put("support_level", isSupporter ? 1 : 0);
         root.put("is_admin", isAdmin);
-        root.put("pm_friends_only", false);
+        root.put("pm_friends_only", user.pmFriendsOnly);
 
         long creationSec = user.creationTime > 0 ? user.creationTime : (System.currentTimeMillis() / 1000);
         String joinDate = ISO_FORMATTER.format(Instant.ofEpochSecond(creationSec));
