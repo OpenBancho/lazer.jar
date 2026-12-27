@@ -10,6 +10,11 @@ version = "1.0.0"
 repositories {
     mavenCentral()
     maven("https://jitpack.io")
+    ivy("https://github.com/OpenBancho/rosu-pp-java/releases/download") {
+        patternLayout { artifact("v[revision]/[module]-[revision].[ext]") }
+        metadataSources { artifact() }
+        content { includeModule("com.osuserverlist", "rosu-pp-java") }
+    }
 }
 
 java {
@@ -49,7 +54,11 @@ dependencies {
     implementation("ch.qos.logback:logback-classic:$logbackVersion")
 
     implementation("redis.clients:jedis:$jedisVersion")
+    // The pp systems, see calculators/PpSystem. bancho.jar needs the same versions.
     implementation("io.github.7mochi:osu-native-jar:0.0.9")
+    implementation("com.osuserverlist:rosu-pp-java:2026.7.3")
+    implementation("io.github.7mochi:rosu-pp-jar:0.2.0")
+    implementation("com.github.francesco149:koohii:2.1.0")
     implementation("org.tukaani:xz:1.10")
     implementation("org.msgpack:msgpack-core:0.9.8")
     implementation("org.msgpack:jackson-dataformat-msgpack:0.9.8")
@@ -76,6 +85,7 @@ tasks.withType<JavaCompile> {
 tasks.shadowJar {
     dependsOn(tasks.test)
     mergeServiceFiles()
+    manifest { attributes["Enable-Native-Access"] = "ALL-UNNAMED" }
     archiveFileName.set("lazer-jar-1.0.0-all.jar")
     doLast {
         val src = archiveFile.get().asFile

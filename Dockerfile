@@ -3,6 +3,11 @@ FROM eclipse-temurin:25-jdk AS build
 
 WORKDIR /app
 
+# The tests run osu-native, which needs it too.
+RUN apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libicu78 && \
+    rm -rf /var/lib/apt/lists/*
+
 COPY gradlew gradlew.bat ./
 COPY gradle/ gradle/
 COPY build.gradle.kts settings.gradle.kts gradle.properties ./

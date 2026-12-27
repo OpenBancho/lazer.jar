@@ -2,6 +2,7 @@ package com.osuserverlist.lazer;
 
 import com.osuserverlist.lazer.auth.AuthService;
 import com.osuserverlist.lazer.auth.TokenStore;
+import com.osuserverlist.lazer.calculators.PerformanceCalculator;
 import com.osuserverlist.lazer.config.ServerConfig;
 import com.osuserverlist.lazer.database.DatabaseManager;
 import com.osuserverlist.lazer.database.SettingsRepository;
@@ -69,11 +70,15 @@ public class App {
         // Changed in the website's staff panel at any time, so read again while running.
         SettingsRepository settings = new SettingsRepository(databaseManager);
         config.customization = settings.load(config.customization);
+        PerformanceCalculator.use(settings.ppSystem());
         config.settleClientMode();
         plugins.setStrictClient(config.strictClient);
         ScheduledExecutorService settingsReader = Executors.newSingleThreadScheduledExecutor(
                 Thread.ofPlatform().name("settings").daemon().factory());
-        settingsReader.scheduleWithFixedDelay(() -> config.customization = settings.load(config.customization), 30, 30, TimeUnit.SECONDS);
+        settingsReader.scheduleWithFixedDelay(() -> {
+            config.customization = settings.load(config.customization);
+            PerformanceCalculator.use(settings.ppSystem());
+        }, 30, 30, TimeUnit.SECONDS);
 
         TokenStore tokenStore = new TokenStore();
         tokenStore.init(config);

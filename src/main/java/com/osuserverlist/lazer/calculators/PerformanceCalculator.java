@@ -1,9 +1,7 @@
 package com.osuserverlist.lazer.calculators;
 
 import io.github.nanamochi.osu_native.wrapper.attributes.difficulty.DifficultyAttributes;
-import io.github.nanamochi.osu_native.wrapper.attributes.performance.PerformanceAttributes;
 import io.github.nanamochi.osu_native.wrapper.factories.DifficultyCalculatorFactory;
-import io.github.nanamochi.osu_native.wrapper.factories.PerformanceCalculatorFactory;
 import io.github.nanamochi.osu_native.wrapper.objects.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -16,7 +14,6 @@ import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.List;
 
 public class PerformanceCalculator {
@@ -26,6 +23,16 @@ public class PerformanceCalculator {
     private static final HttpClient HTTP_CLIENT = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(6))
             .build();
+
+    private static volatile PpSystem system = PpSystem.DEFAULT;
+
+    /** Staff choose the system on the website, bancho.jar saves it. */
+    public static void use(PpSystem next) {
+        if (next != null && next != system) {
+            system = next;
+            logger.info("pp is calculated with {}", next.label());
+        }
+    }
 
     public static float calculatePp(
             long beatmapId,
@@ -79,34 +86,16 @@ public class PerformanceCalculator {
             return fallbackPp(fallbackDiff, totalScore);
         }
 
-        int baseRuleset = rulesetId % 4;
-        try (Beatmap beatmap = Beatmap.fromBytes(mapBytes);
-             Ruleset ruleset = Ruleset.fromId(baseRuleset);
-             var ppCalc = PerformanceCalculatorFactory.create(ruleset);
-             var diffCalc = DifficultyCalculatorFactory.create(ruleset, beatmap);
-             ModsCollection mods = buildMods(modsBitmask, apiMods)) {
-
-            ScoreInfo scoreInfo = new ScoreInfo();
-            // Accuracy: ensure between 0.0 and 1.0
-            float accVal = accuracy > 1.0f ? accuracy / 100.0f : accuracy;
-            scoreInfo.setAccuracy(accVal);
-            scoreInfo.setMaxCombo(maxCombo);
-            scoreInfo.setCountMiss(nmiss);
-            scoreInfo.setCountGreat(n300);
-            scoreInfo.setCountOk(n100);
-            scoreInfo.setCountMeh(n50);
-            scoreInfo.setCountPerfect(ngeki);
-            scoreInfo.setCountGood(nkatu);
-
-            DifficultyAttributes diffAttr = diffCalc.calculate(mods);
-            PerformanceAttributes perfAttr = ppCalc.calculate(ruleset, beatmap, mods, scoreInfo, diffAttr);
-            double totalPp = perfAttr.getTotal();
-
-            if (!Double.isNaN(totalPp) && !Double.isInfinite(totalPp) && totalPp > 0) {
+        // Accuracy: ensure between 0.0 and 1.0
+        double accVal = accuracy > 1.0f ? accuracy / 100.0 : accuracy;
+        try {
+            double totalPp = system.calculate(new PpPlay(rulesetId % 4, modsBitmask, PpPlay.mods(apiMods), true, accVal, maxCombo,
+                    n300, n100, n50, nmiss, ngeki, nkatu, 0), mapBytes);
+            if (totalPp > 0) {
                 return (float) totalPp;
             }
         } catch (Exception e) {
-            logger.warn("Native PP calculation failed for map {}: {}", beatmapId, e.getMessage());
+            logger.warn("PP calculation with {} failed for map {}: {}", system.label(), beatmapId, e.getMessage());
         }
 
         return fallbackPp(fallbackDiff, totalScore);
@@ -129,7 +118,7 @@ public class PerformanceCalculator {
         try (Beatmap beatmap = Beatmap.fromBytes(mapBytes);
              Ruleset ruleset = Ruleset.fromId(rulesetId % 4);
              var diffCalc = DifficultyCalculatorFactory.create(ruleset, beatmap);
-             ModsCollection mods = buildMods(modsBitmask, apiMods)) {
+             ModsCollection mods = buildMods(rulesetId % 4, modsBitmask, apiMods)) {
             DifficultyAttributes attr = diffCalc.calculate(mods);
             java.util.Map<String, Object> out = new java.util.LinkedHashMap<>();
             out.put("star_rating", attr.getStarRating());
@@ -237,74 +226,8 @@ public class PerformanceCalculator {
         return sb.toString();
     }
 
-    /**
-     * Builds the native mod collection. With API mods the settings travel along (Rate Adjust / Difficulty Adjust and
-     * the settings of DT/HT/HR...); otherwise, or if none could be created, the legacy bitmask is used.
-     */
-    private static ModsCollection buildMods(int modsBitmask, List<?> apiMods) {
-        ModsCollection mods = ModsCollection.create();
-        boolean usedApi = false;
-        if (apiMods != null) {
-            for (Object o : apiMods) {
-                String acronym = null;
-                java.util.Map<?, ?> settings = null;
-                if (o instanceof java.util.Map<?, ?> m) {
-                    acronym = m.get("acronym") != null ? m.get("acronym").toString().toUpperCase() : null;
-                    if (m.get("settings") instanceof java.util.Map<?, ?> st) settings = st;
-                } else if (o instanceof String str) {
-                    acronym = str.toUpperCase();
-                }
-                if (acronym == null || acronym.isBlank()) continue;
-                try {
-                    Mod mod = Mod.create(acronym);
-                    if (settings != null) {
-                        for (var e : settings.entrySet()) {
-                            String name = String.valueOf(e.getKey());
-                            Object v = e.getValue();
-                            try {
-                                if (v instanceof Boolean b) mod.setSettingBoolean(name, b);
-                                else if (v instanceof Integer i) mod.setSettingsInteger(name, i);
-                                else if (v instanceof Number n) mod.setSettingsFloat(name, n.floatValue());
-                            } catch (Exception ex) {
-                                logger.debug("Mod setting {}.{} rejected: {}", acronym, name, ex.getMessage());
-                            }
-                        }
-                    }
-                    mods.add(mod);
-                    usedApi = true;
-                } catch (Exception ex) {
-                    logger.debug("Unknown mod {}: {}", acronym, ex.getMessage());
-                }
-            }
-        }
-        if (!usedApi) {
-            for (String modStr : convertModsBitmask(modsBitmask)) {
-                try {
-                    mods.add(Mod.create(modStr));
-                } catch (Exception ignored) {}
-            }
-        }
-        return mods;
-    }
-
-    private static List<String> convertModsBitmask(int bitmask) {
-        List<String> list = new ArrayList<>();
-        if ((bitmask & 1) != 0) list.add("NF");
-        if ((bitmask & 2) != 0) list.add("EZ");
-        if ((bitmask & 4) != 0) list.add("TD");
-        if ((bitmask & 8) != 0) list.add("HD");
-        if ((bitmask & 16) != 0) list.add("HR");
-        if ((bitmask & 32) != 0) list.add("SD");
-        if ((bitmask & 64) != 0) list.add("DT");
-        if ((bitmask & 128) != 0) list.add("RX");
-        if ((bitmask & 256) != 0) list.add("HT");
-        if ((bitmask & 512) != 0) list.add("NC");
-        if ((bitmask & 1024) != 0) list.add("FL");
-        if ((bitmask & 2048) != 0) list.add("AT");
-        if ((bitmask & 4096) != 0) list.add("SO");
-        if ((bitmask & 8192) != 0) list.add("AP");
-        if ((bitmask & 16384) != 0) list.add("PF");
-        return list;
+    private static ModsCollection buildMods(int mode, int modsBitmask, List<?> apiMods) {
+        return NativePp.mods(new PpPlay(mode, modsBitmask, PpPlay.mods(apiMods), true, 1, -1, -1, 0, 0, 0, 0, 0, 0));
     }
 
     private static float fallbackPp(float starRating, long totalScore) {

@@ -2,6 +2,7 @@ package com.osuserverlist.lazer.database;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.osuserverlist.lazer.calculators.PpSystem;
 import com.osuserverlist.lazer.config.ServerConfig.Customization;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -32,6 +33,18 @@ public class SettingsRepository {
             // A bancho.jar older than the table, or a short outage: keep what we have.
             logger.debug("The server settings could not be read: {}", e.getMessage());
             return current;
+        }
+    }
+
+    /** @return the pp system staff chose, or null when there is nothing (readable) saved */
+    public PpSystem ppSystem() {
+        try (Connection conn = db.getConnection();
+             PreparedStatement st = conn.prepareStatement("SELECT value FROM server_settings WHERE name = 'performance'");
+             ResultSet rs = st.executeQuery()) {
+            return rs.next() ? PpSystem.byId(MAPPER.readTree(rs.getString(1)).path("system").asText("")) : null;
+        } catch (SQLException | JsonProcessingException e) {
+            logger.debug("The pp system could not be read: {}", e.getMessage());
+            return null;
         }
     }
 

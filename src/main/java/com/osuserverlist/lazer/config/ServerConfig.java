@@ -85,13 +85,18 @@ public class ServerConfig {
 
     /** What administrators set in the website's staff panel. bancho.jar stores it, SettingsRepository reads it. */
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public record Customization(String serverName, String profileBanner, List<String> seasonalBackgrounds, Behaviour lazer) {
-        public static final Customization NONE = new Customization(null, null, null, null);
+    public record Customization(String serverName, String profileBanner, List<String> seasonalBackgrounds, Shared both, Behaviour lazer) {
+        public static final Customization NONE = new Customization(null, null, null, null, null);
+    }
+
+    /** What bancho.jar follows too. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Shared(String directDownload, boolean supporterDirect) {
     }
 
     /** What is empty stays as it is in .env. */
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public record Behaviour(String clientMode, String directSearch, String directDownload) {
+    public record Behaviour(String clientMode, String directSearch) {
     }
 
     /** Replaced as a whole while requests are being answered. */
@@ -120,7 +125,12 @@ public class ServerConfig {
     }
 
     public String beatmapDownload() {
-        return saved(customization.lazer() == null ? null : customization.lazer().directDownload(), directDownload);
+        return saved(customization.both() == null ? null : customization.both().directDownload(), directDownload);
+    }
+
+    /** Whether only supporters may download beatmaps in the game. */
+    public boolean supporterDownloads() {
+        return customization.both() != null && customization.both().supporterDirect();
     }
 
     private static String saved(String value, String otherwise) {

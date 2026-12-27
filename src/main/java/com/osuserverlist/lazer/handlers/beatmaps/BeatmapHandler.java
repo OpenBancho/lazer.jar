@@ -214,6 +214,14 @@ public class BeatmapHandler {
     }
 
     private void sendSet(Context ctx, int setId, boolean noVideo) {
+        // Like in bancho.jar: it is about the button in the game, a browser that nobody is logged in with is left alone.
+        if (config.supporterDownloads() && authService != null) {
+            User caller = authService.caller(ctx);
+            if (caller != null && caller.donorEnd <= System.currentTimeMillis() / 1000) {
+                ctx.status(403).json(Map.of("error", "Only supporters can download beatmaps in the game."));
+                return;
+            }
+        }
         if (databaseManager.beatmaps().isSubmitted(setId)) {
             if (!submissions.sendSubmittedSet(ctx, setId, noVideo)) {
                 ctx.status(404).json(Map.of("error", "This beatmap set is not available right now"));

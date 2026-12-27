@@ -122,6 +122,8 @@ public class CrossServerBridge {
                         com.osuserverlist.lazer.calculators.PerformanceCalculator.forgetFiles(db.beatmaps().findOfficialIds(setId));
                     }
                 }
+                case "pp_system" -> com.osuserverlist.lazer.calculators.PerformanceCalculator.use(
+                        com.osuserverlist.lazer.calculators.PpSystem.byId(node.path("system").asText("")));
                 case "user_restrict" -> {
                     int userId = node.path("user_id").asInt(0);
                     if (userId > 0) {
