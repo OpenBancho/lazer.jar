@@ -200,6 +200,11 @@ public class CrossServerBridge {
                 "target_id", targetId, "message", message));
     }
 
+    /** bancho.jar knows which country an address belongs to and fills in the one of the player. */
+    public void publishLocation(int userId, String ip) {
+        publish(Map.of("type", "player_location", "source", SOURCE, "user_id", userId, "ip", ip));
+    }
+
     private void publish(Map<String, Object> payload) {
         JedisPool pool = tokenStore != null ? tokenStore.getJedisPool() : null;
         if (pool == null) return;

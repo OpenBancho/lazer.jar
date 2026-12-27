@@ -17,16 +17,23 @@ import org.jetbrains.annotations.NotNull;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.BiConsumer;
 
 public class MeHandler implements Handler {
     private final AuthService authService;
     private final DatabaseManager databaseManager;
     private final ServerConfig config;
+    /** Gets the player and their address when the country of the player is not known yet. */
+    private BiConsumer<Integer, String> locationReporter = (userId, ip) -> { };
 
     public MeHandler(AuthService authService, DatabaseManager databaseManager, ServerConfig config) {
         this.authService = authService;
         this.databaseManager = databaseManager;
         this.config = config;
+    }
+
+    public void setLocationReporter(BiConsumer<Integer, String> locationReporter) {
+        this.locationReporter = locationReporter;
     }
 
     @Override
@@ -48,6 +55,11 @@ public class MeHandler implements Handler {
         if (user == null) {
             sendUnauthorized(ctx, "User not found.");
             return;
+        }
+
+        if (user.country == null || user.country.isBlank() || user.country.equalsIgnoreCase("xx")) {
+            String ip = ctx.header("X-Real-IP");
+            locationReporter.accept(user.id, ip == null || ip.isBlank() ? ctx.ip() : ip.trim());
         }
 
         String rulesetParam = ctx.pathParamMap().get("ruleset");

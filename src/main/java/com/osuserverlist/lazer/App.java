@@ -186,6 +186,18 @@ public class App {
                 ));
             });
 
+            // The game knows one address only and opens pages of the website there.
+            for (String page : List.of("/users/<path>", "/beatmapsets/<path>", "/beatmaps/<path>", "/b/<path>", "/s/<path>", "/scores/<path>")) {
+                javalinConfig.routes.get(page, ctx -> {
+                    if (config.websiteUrl() == null) {
+                        ctx.status(404).result("Not Found");
+                        return;
+                    }
+                    String query = ctx.queryString();
+                    ctx.redirect(config.websiteUrl() + ctx.req().getRequestURI() + (query == null ? "" : "?" + query));
+                });
+            }
+
             // For the staff panel of the website.
             javalinConfig.routes.get("/api/v2/admin/system", ctx -> {
                 if (authService.requireStaff(ctx) == null) return;
@@ -499,6 +511,7 @@ public class App {
         dailyChallengeService.setListener(metadataHub::setDailyChallenge);
         metadataHub.setMultiplayerManager(multiplayerManager);
         multiplayerManager.setScoreSetListener(metadataHub::onRoomScoreSet);
+        meHandler.setLocationReporter(crossServerBridge::publishLocation);
         crossServerBridge.start();
         dailyChallengeService.start();
         app.start(config.port);

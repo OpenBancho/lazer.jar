@@ -154,6 +154,8 @@ cp .env.example .env
 PORT=8000
 LEVEL=DEV
 DOMAIN=localhost:8000
+# Domain of the website and of bancho.jar, which serves the pictures of players. Empty: DOMAIN without "lazer."
+SITE_DOMAIN=
 
 DB_HOST=localhost
 DB_USER=bancho

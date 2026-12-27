@@ -219,8 +219,7 @@ public class UserResponseBuilder {
     static Map<String, Object> formatBadge(String description, String imageUrl, String url, String awardedAt, ServerConfig config) {
         String image = imageUrl != null ? imageUrl.trim() : "";
         if (!image.startsWith("http://") && !image.startsWith("https://") && !image.isBlank()) {
-            boolean isLocal = config.domain.startsWith("localhost") || config.domain.startsWith("127.0.0.1");
-            image = (isLocal ? "http://" : "https://") + config.domain + (image.startsWith("/") ? "" : "/") + image;
+            image = config.pictureUrl(image);
         }
         Map<String, Object> badge = new LinkedHashMap<>();
         badge.put("description", description);
@@ -548,10 +547,7 @@ public class UserResponseBuilder {
     }
 
     public static String getAvatarUrl(int userId, ServerConfig config) {
-        boolean isLocal = config.domain.startsWith("localhost") || config.domain.startsWith("127.0.0.1");
-        return isLocal
-                ? String.format("http://%s/a/%d", config.domain, userId)
-                : String.format("https://a.%s/%d", config.domain, userId);
+        return config.avatarUrl(userId);
     }
 
     /** Absolute url of an uploaded profile background, or null when the player has none. */
@@ -565,8 +561,7 @@ public class UserResponseBuilder {
             return null;
         }
 
-        boolean isLocal = config.domain.startsWith("localhost") || config.domain.startsWith("127.0.0.1");
-        return (isLocal ? "http://" : "https://") + config.domain + path;
+        return config.pictureUrl(path);
     }
 
     /** The colour if it is a strict #rrggbb value, otherwise null. */
@@ -599,19 +594,14 @@ public class UserResponseBuilder {
     }
 
     public static String getCoverUrl(String customBanner, ServerConfig config) {
-        if (customBanner != null && !customBanner.isBlank()) {
-            String banner = customBanner.trim();
-            boolean isLocal = config.domain.startsWith("localhost") || config.domain.startsWith("127.0.0.1");
-            String scheme = isLocal ? "http://" : "https://";
-            if (banner.startsWith("http://") || banner.startsWith("https://")) {
-                return banner;
-            } else if (banner.startsWith("/")) {
-                return scheme + config.domain + banner;
-            } else {
-                return scheme + config.domain + "/api/v1/banner/" + banner;
-            }
+        if (customBanner == null || customBanner.isBlank()) {
+            return config.profileBanner();
         }
-        return config.profileBanner();
+        String banner = customBanner.trim();
+        if (banner.startsWith("http://") || banner.startsWith("https://")) {
+            return banner;
+        }
+        return config.pictureUrl(banner.startsWith("/") ? banner : "/api/v1/banner/" + banner);
     }
 
     /** A player inside another answer: name, country, team and pictures, without statistics. */

@@ -1,6 +1,7 @@
 package com.osuserverlist.lazer.database;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
@@ -18,7 +19,7 @@ class SettingsRepositoryTest {
     void savedSettingsReplaceTheDefaults() throws Exception {
         ServerConfig config = new ServerConfig(Dotenv.configure().directory("src/test").ignoreIfMissing().load());
         assertEquals(List.of(), config.backgrounds());
-        assertEquals("https://assets.ppy.sh/user-profile-covers/default.jpg", config.profileBanner());
+        assertNull(config.profileBanner());
 
         config.customization = SettingsRepository.parse("""
                 {"serverName":"Night Owls","profileBanner":"https://example.com/b.png","welcomeMessage":{"botEnabled":true},

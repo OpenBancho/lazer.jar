@@ -11,6 +11,8 @@ public class ServerConfig {
     public final int port;
     public final String level;
     public final String domain;
+    /** The domain of the website and of bancho.jar, which keeps the pictures of players. Empty when everything runs on localhost. */
+    public final String siteDomain;
     /** Until the staff panel sets one it is SERVER_NAME. */
     private final String defaultName;
     public final String serverVersion;
@@ -40,6 +42,7 @@ public class ServerConfig {
         this.port = Integer.parseInt(dotenv.get("PORT", "8000"));
         this.level = dotenv.get("LEVEL", "DEV");
         this.domain = dotenv.get("DOMAIN", "localhost:8000");
+        this.siteDomain = siteDomainOf(domain, dotenv.get("SITE_DOMAIN", ""));
         this.defaultName = dotenv.get("SERVER_NAME", "lazer.jar");
         this.serverVersion = dotenv.get("SERVER_VERSION", "1.0.0");
 
@@ -79,8 +82,36 @@ public class ServerConfig {
 
     /** The address players reach this server at, without a slash at the end. */
     public String baseUrl() {
-        boolean isLocal = domain.startsWith("localhost") || domain.startsWith("127.0.0.1");
-        return (isLocal ? "http://" : "https://") + domain;
+        return (isLocal(domain) ? "http://" : "https://") + domain;
+    }
+
+    /** This server usually runs at lazer.&lt;domain of the website&gt;; anything else is said in SITE_DOMAIN. */
+    static String siteDomainOf(String domain, String configured) {
+        if (configured != null && !configured.isBlank()) {
+            return configured.trim();
+        }
+        if (isLocal(domain)) {
+            return "";
+        }
+        return domain.startsWith("lazer.") ? domain.substring("lazer.".length()) : domain;
+    }
+
+    private static boolean isLocal(String domain) {
+        return domain.startsWith("localhost") || domain.startsWith("127.0.0.1");
+    }
+
+    public String avatarUrl(int userId) {
+        return siteDomain.isEmpty() ? baseUrl() + "/a/" + userId : "https://a." + siteDomain + "/" + userId;
+    }
+
+    /** Full address of a picture bancho.jar serves, e.g. /api/v1/banner/1.png. */
+    public String pictureUrl(String path) {
+        return (siteDomain.isEmpty() ? baseUrl() : "https://api." + siteDomain) + (path.startsWith("/") ? "" : "/") + path;
+    }
+
+    /** The website, or null when this server does not know it. */
+    public String websiteUrl() {
+        return siteDomain.isEmpty() ? null : "https://" + siteDomain;
     }
 
     /** What administrators set in the website's staff panel. bancho.jar stores it, SettingsRepository reads it. */
@@ -107,10 +138,10 @@ public class ServerConfig {
         return name == null || name.isBlank() ? defaultName : name;
     }
 
-    /** The banner of players without one of their own. */
+    /** The banner of players without one of their own. Null leaves it to the game, which has a plain one. */
     public String profileBanner() {
         String banner = customization.profileBanner();
-        return banner == null || banner.isBlank() ? "https://assets.ppy.sh/user-profile-covers/default.jpg" : banner;
+        return banner == null || banner.isBlank() ? null : banner;
     }
 
     /** Pictures behind the main menu of the game. */
