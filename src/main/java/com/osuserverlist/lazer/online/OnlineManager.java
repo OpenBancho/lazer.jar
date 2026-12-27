@@ -7,13 +7,17 @@ import org.slf4j.LoggerFactory;
 import redis.clients.jedis.Jedis;
 import redis.clients.jedis.JedisPool;
 
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class OnlineManager {
     private static final Logger logger = LoggerFactory.getLogger(OnlineManager.class);
+    private static final String LAZER_ACTIVITIES = "bjar:activity:lazer";
+    private static final String BANCHO_ACTIVITIES = "bjar:activity:bancho";
     private final TokenStore tokenStore;
     private final DatabaseManager databaseManager;
     private final ConcurrentHashMap<Integer, Long> localLazerUsers = new ConcurrentHashMap<>();
@@ -61,10 +65,48 @@ public class OnlineManager {
         if (pool != null) {
             try (Jedis jedis = pool.getResource()) {
                 jedis.zrem("bjar:online:lazer", String.valueOf(userId));
+                jedis.hdel(LAZER_ACTIVITIES, String.valueOf(userId));
             } catch (Exception e) {
                 logger.debug("Failed to clear active user in Redis: {}", e.getMessage());
             }
         }
+    }
+
+    /** For bancho.jar, which shows it in the player list of the stable client. */
+    public void shareActivity(int userId, SharedActivity activity) {
+        JedisPool pool = tokenStore.getJedisPool();
+        if (pool == null || userId <= 0) return;
+        try (Jedis jedis = pool.getResource()) {
+            jedis.hset(LAZER_ACTIVITIES, String.valueOf(userId), activity.toJson());
+        } catch (Exception e) {
+            logger.debug("Failed to share the activity of user {}: {}", userId, e.getMessage());
+        }
+    }
+
+    /** Nobody is connected right after a start. */
+    public void forgetActivities() {
+        JedisPool pool = tokenStore.getJedisPool();
+        if (pool == null) return;
+        try (Jedis jedis = pool.getResource()) {
+            jedis.del(LAZER_ACTIVITIES);
+        } catch (Exception e) {
+            logger.debug("Failed to clear the activities: {}", e.getMessage());
+        }
+    }
+
+    /** What the players of the stable client are doing. */
+    public Map<Integer, SharedActivity> getStableActivities() {
+        Map<Integer, SharedActivity> activities = new HashMap<>();
+        JedisPool pool = tokenStore.getJedisPool();
+        if (pool == null) return activities;
+        try (Jedis jedis = pool.getResource()) {
+            jedis.hgetAll(BANCHO_ACTIVITIES).forEach((id, json) -> {
+                if (id.matches("[0-9]{1,9}")) activities.put(Integer.parseInt(id), SharedActivity.parse(json));
+            });
+        } catch (Exception e) {
+            logger.debug("Failed to read the activities of stable: {}", e.getMessage());
+        }
+        return activities;
     }
 
     public Set<Integer> getCombinedOnlineUserIds() {

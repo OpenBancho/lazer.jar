@@ -4,6 +4,7 @@ import com.osuserverlist.lazer.auth.AuthService;
 import com.osuserverlist.lazer.auth.TokenStore;
 import com.osuserverlist.lazer.database.DatabaseManager;
 import com.osuserverlist.lazer.online.OnlineManager;
+import com.osuserverlist.lazer.online.SharedActivity;
 import io.javalin.http.Context;
 import io.javalin.websocket.WsBinaryMessageContext;
 import io.javalin.websocket.WsCloseContext;
@@ -40,6 +41,8 @@ public class MetadataHub {
     private final Map<String, ClientSession> sessions = new ConcurrentHashMap<>();
     private final Map<Integer, Value> userActivities = new ConcurrentHashMap<>();
     private final Map<Integer, Integer> userStatuses = new ConcurrentHashMap<>();
+    /** Of the players of the stable client. Replaced as a whole. */
+    private volatile Map<Integer, SharedActivity> stableActivities = Map.of();
 
     /** Room of today's daily challenge, or null when there is none. The client shows its "Daily Challenge" button from it. */
     private volatile Long dailyChallengeRoomId = null;
@@ -83,6 +86,7 @@ public class MetadataHub {
         this.authService = authService;
         this.databaseManager = databaseManager;
         this.onlineManager = onlineManager;
+        if (onlineManager != null) onlineManager.forgetActivities();
 
         // Periodic ping & presence sync to active watchers
         this.scheduler.scheduleAtFixedRate(this::broadcastPeriodicSync, 5, 5, TimeUnit.SECONDS);
@@ -152,7 +156,20 @@ public class MetadataHub {
 
     private int currentStatusOf(int userId) {
         Integer st = userStatuses.get(userId);
-        return st != null && st > 0 ? st : 2;
+        // 0 is somebody who chose to appear offline.
+        return st != null ? st : 2;
+    }
+
+    private Value activityOf(int userId) {
+        Value here = userActivities.get(userId);
+        if (here != null) return here;
+        SharedActivity inStable = stableActivities.get(userId);
+        return inStable == null ? null : inStable.toClient();
+    }
+
+    private void shareActivity(int userId) {
+        onlineManager.shareActivity(userId, currentStatusOf(userId) == 0
+                ? SharedActivity.HIDDEN : SharedActivity.fromClient(userActivities.get(userId)));
     }
 
     private void onClose(WsCloseContext ctx) {
@@ -354,6 +371,7 @@ public class MetadataHub {
                     } else {
                         userActivities.put(session.userId, val);
                     }
+                    shareActivity(session.userId);
                     broadcastUserPresence(session.userId, session.currentStatus);
                 }
             }
@@ -369,6 +387,7 @@ public class MetadataHub {
                     session.currentStatus = unpacker.unpackInt();
                     if (session.userId > 0) {
                         userStatuses.put(session.userId, session.currentStatus);
+                        shareActivity(session.userId);
                         broadcastUserPresence(session.userId, session.currentStatus);
                     }
                 } catch (Exception ignored) {}
@@ -609,7 +628,7 @@ public class MetadataHub {
                 packer.packNil();
             } else {
                 packer.packArrayHeader(2);
-                Value act = userActivities.get(userId);
+                Value act = activityOf(userId);
                 if (act != null && !act.isNilValue()) {
                     packer.packValue(act);
                 } else {
@@ -644,7 +663,7 @@ public class MetadataHub {
                 packer.packNil();
             } else {
                 packer.packArrayHeader(2);
-                Value act = userActivities.get(friendId);
+                Value act = activityOf(friendId);
                 if (act != null && !act.isNilValue()) {
                     packer.packValue(act);
                 } else {
@@ -725,11 +744,13 @@ public class MetadataHub {
 
     /** Those who play stable come and go without a connection to this hub. */
     private void announceChanges(Set<Integer> online) {
+        Map<Integer, SharedActivity> before = stableActivities;
+        stableActivities = onlineManager.getStableActivities();
         for (int userId : lastOnline) {
             if (!online.contains(userId)) broadcastUserPresence(userId, 0);
         }
         for (int userId : online) {
-            if (!lastOnline.contains(userId)) broadcastUserPresence(userId, currentStatusOf(userId));
+            if (!lastOnline.contains(userId) || !Objects.equals(before.get(userId), stableActivities.get(userId))) broadcastUserPresence(userId, currentStatusOf(userId));
         }
         lastOnline = Set.copyOf(online);
     }
