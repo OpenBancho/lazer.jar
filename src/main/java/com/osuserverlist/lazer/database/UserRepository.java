@@ -239,7 +239,7 @@ public class UserRepository {
                 + "SELECT 1 FROM scores s2 JOIN users u2 ON u2.id = s2.userid "
                 + "WHERE s2.map_md5 = s.map_md5 AND s2.mode = s.mode AND s2.status = 2 AND s2.grade != 'F' "
                 + "AND (u2.priv & 1) > 0 "
-                + "AND (s2.pp > s.pp OR (s2.pp = s.pp AND s2.score > s.score))"
+                + "AND " + ScoreRepository.BETTER_ON_LEADERBOARD
                 + ")";
         String sqlPinned = "SELECT COUNT(*) FROM score_pins sp JOIN scores s ON s.id = sp.score_id "
                 + "WHERE sp.user_id = ? AND s.mode = ? AND s.status != -1";

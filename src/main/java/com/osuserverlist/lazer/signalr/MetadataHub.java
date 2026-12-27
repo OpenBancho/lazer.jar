@@ -721,9 +721,23 @@ public class MetadataHub {
         }
     }
 
+    private Set<Integer> lastOnline = Set.of();
+
+    /** Those who play stable come and go without a connection to this hub. */
+    private void announceChanges(Set<Integer> online) {
+        for (int userId : lastOnline) {
+            if (!online.contains(userId)) broadcastUserPresence(userId, 0);
+        }
+        for (int userId : online) {
+            if (!lastOnline.contains(userId)) broadcastUserPresence(userId, currentStatusOf(userId));
+        }
+        lastOnline = Set.copyOf(online);
+    }
+
     private void broadcastPeriodicSync() {
         try {
             Set<Integer> onlineIds = onlineManager.getCombinedOnlineUserIds();
+            announceChanges(onlineIds);
 
             for (ClientSession session : sessions.values()) {
                 if (!session.handshaken) continue;

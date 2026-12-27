@@ -49,10 +49,17 @@ public class ChatHandler implements Handler {
     private final Map<Integer, int[]> pmPairsByChannel = new ConcurrentHashMap<>();
     private volatile MultiplayerManager multiplayerManager;
     private volatile ChatBridgePublisher bridgePublisher;
+    private volatile PrivateBridgePublisher privatePublisher;
+    private final PublicChannels publicChannels;
 
     @FunctionalInterface
     public interface ChatBridgePublisher {
         void publish(String channelName, int userId, String username, String message);
+    }
+
+    @FunctionalInterface
+    public interface PrivateBridgePublisher {
+        void publish(int userId, String username, int targetId, String message);
     }
 
     public ChatHandler(AuthService authService, DatabaseManager databaseManager, OnlineManager onlineManager, ServerConfig config,
@@ -62,14 +69,16 @@ public class ChatHandler implements Handler {
         this.onlineManager = onlineManager;
         this.config = config;
         this.notificationHub = notificationHub;
+        this.publicChannels = new PublicChannels(databaseManager);
     }
 
     public void setMultiplayerManager(MultiplayerManager manager) {
         this.multiplayerManager = manager;
     }
 
-    public void setBridgePublisher(ChatBridgePublisher publisher) {
+    public void setBridgePublisher(ChatBridgePublisher publisher, PrivateBridgePublisher privatePublisher) {
         this.bridgePublisher = publisher;
+        this.privatePublisher = privatePublisher;
     }
 
     @Override
@@ -111,24 +120,15 @@ public class ChatHandler implements Handler {
     }
 
     public void handleGetChannels(@NotNull Context ctx) {
-        List<Map<String, Object>> list = new ArrayList<>();
-        list.add(formatChannel(1, "#osu", "General chat", "PUBLIC", true));
-        list.add(formatChannel(2, "#lobby", "Multiplayer lobby chat", "PUBLIC", false));
-        list.add(formatChannel(3, "#announce", "Server announcements", "ANNOUNCE", true));
-
         int userId = resolveUserId(ctx);
-        if (userId > 0) {
-            Set<Integer> joined = userJoinedChannels.get(userId);
-            if (joined != null) {
-                for (int chId : joined) {
-                    if (chId != 1 && chId != 2 && chId != 3) {
-                        boolean isPm = pmPairsByChannel.containsKey(chId);
-                        list.add(formatChannel(chId, channelName(chId),
-                                isPm ? "Direct message" : (isRoomChannel(chId) ? "Multiplayer Room" : "Chat"),
-                                isPm ? "PM" : (isRoomChannel(chId) ? "MULTIPLAYER" : "PUBLIC"), true));
-                    }
-                }
-            }
+        List<Map<String, Object>> list = new ArrayList<>();
+        Set<Integer> joined = joinedChannels(userId);
+        int privileges = privilegesOf(userId);
+        for (PublicChannels.Channel channel : publicChannels.all()) {
+            if (channel.mayRead(privileges)) list.add(describe(channel.id(), userId, joined.contains(channel.id())));
+        }
+        for (int id : joined) {
+            if (publicChannels.byId(id) == null) list.add(describe(id, userId, true));
         }
 
         ctx.status(200).json(list);
@@ -141,20 +141,7 @@ public class ChatHandler implements Handler {
             ctx.status(403).json(Map.of("error", "You cannot access this channel"));
             return;
         }
-        boolean joined = (channelId == 1 || channelId == 3);
-        if (userId > 0) {
-            Set<Integer> set = userJoinedChannels.get(userId);
-            if (set != null && set.contains(channelId)) {
-                joined = true;
-            }
-        }
-
-        boolean isPm = pmPairsByChannel.containsKey(channelId);
-        Map<String, Object> channel = formatChannel(channelId,
-                channelName(channelId),
-                isPm ? "Direct message" : (isRoomChannel(channelId) ? "Multiplayer Room" : "Chat"),
-                isPm ? "PM" : (channelId == 3 ? "ANNOUNCE" : (isRoomChannel(channelId) ? "MULTIPLAYER" : "PUBLIC")),
-                joined);
+        Map<String, Object> channel = describe(channelId, userId, joinedChannels(userId).contains(channelId));
 
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("channel", channel);
@@ -191,7 +178,10 @@ public class ChatHandler implements Handler {
             int senderId = (m.get("sender_id") instanceof Number n) ? n.intValue() : -1;
             if (senderId > 0 && blocked.contains(senderId)) continue;
             result.add(m);
-            if (result.size() >= limit) break;
+        }
+        // A channel that is opened shows what was written last, somebody who missed something gets what came next.
+        if (result.size() > limit) {
+            result = new ArrayList<>(since > 0 ? result.subList(0, limit) : result.subList(result.size() - limit, result.size()));
         }
 
         ctx.status(200).json(result);
@@ -249,6 +239,12 @@ public class ChatHandler implements Handler {
         // Only public channels, or channels the user is a member of.
         if (!canAccessChannel(user.id, channelId)) {
             ctx.status(403).json(Map.of("error", "You are not in this channel"));
+            return;
+        }
+
+        PublicChannels.Channel publicChannel = publicChannels.byId(channelId);
+        if (publicChannel != null && !publicChannel.mayWrite(user.privileges)) {
+            ctx.status(403).json(Map.of("error", "You cannot write in this channel"));
             return;
         }
 
@@ -331,8 +327,8 @@ public class ChatHandler implements Handler {
         }
 
         int channelId = getOrCreatePmChannel(user.id, targetId);
-        Map<String, Object> ch = formatChannel(channelId, target.name, "Direct message", "PM", true);
-        Map<String, Object> message = storeAndBroadcastMessage(channelId, user, content, isAction, uuid, false);
+        Map<String, Object> ch = describe(channelId, user.id, true);
+        Map<String, Object> message = storeAndBroadcastMessage(channelId, user, content, isAction, uuid, true);
 
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("channel", ch);
@@ -377,7 +373,7 @@ public class ChatHandler implements Handler {
                 return;
             }
             int channelId = getOrCreatePmChannel(user.id, targetId);
-            Map<String, Object> ch = formatChannel(channelId, target.name, "Direct message", "PM", true);
+            Map<String, Object> ch = describe(channelId, user.id, true);
             if (notificationHub != null) {
                 notificationHub.notifyChannelJoin(user.id, ch);
             }
@@ -390,11 +386,25 @@ public class ChatHandler implements Handler {
     /** Routes a message bridged from bancho.jar into lazer without echoing back to Redis. */
     public void receiveBridgedMessage(String channelName, int userId, String username, String content) {
         if (content == null || content.isBlank()) return;
-        int channelId = switch (channelName == null ? "#osu" : channelName.trim().toLowerCase(Locale.ROOT)) {
-            case "#lobby" -> 2;
-            case "#announce" -> 3;
-            default -> 1;
-        };
+        PublicChannels.Channel channel = publicChannels.byName(channelName);
+        if (channel == null) return;
+        receive(channel.id(), userId, username, content);
+    }
+
+    /**
+     * Somebody who plays stable wrote to a player of this server.
+     *
+     * @param isMail whether it was written earlier. The player may have it already, if it came from here.
+     */
+    public void receiveBridgedPrivateMessage(int userId, String username, int targetId, String content, boolean isMail) {
+        if (content == null || content.isBlank() || userId <= 0 || targetId <= 0 || userId == targetId) return;
+        int channelId = getOrCreatePmChannel(userId, targetId);
+        if (isMail && channelMessages.getOrDefault(channelId, List.of()).stream()
+                .anyMatch(m -> m.get("sender_id").equals(userId) && m.get("content").equals(Action.of(content).text()))) return;
+        receive(channelId, userId, username, content);
+    }
+
+    private void receive(int channelId, int userId, String username, String content) {
         User u = userId > 0 ? databaseManager.users().findUserById(userId) : null;
         if (u == null) {
             u = new User();
@@ -402,7 +412,22 @@ public class ChatHandler implements Handler {
             u.name = username != null && !username.isBlank() ? username : "Player";
             u.country = "XX";
         }
-        storeAndBroadcastMessage(channelId, u, content.strip(), false, UUID.randomUUID().toString(), false);
+        Action action = Action.of(content);
+        storeAndBroadcastMessage(channelId, u, action.text(), action.isAction(), UUID.randomUUID().toString(), false);
+    }
+
+    /** "/me does something", which stable writes into the text and lazer next to it. */
+    record Action(String text, boolean isAction) {
+        private static final String START = "\u0001ACTION";
+
+        static Action of(String content) {
+            if (!content.startsWith(START)) return new Action(content.strip(), false);
+            return new Action(content.substring(START.length()).replace("\u0001", "").strip(), true);
+        }
+
+        String forStable() {
+            return isAction ? START + " " + text + "\u0001" : text;
+        }
     }
 
     private Map<String, Object> storeAndBroadcastMessage(int channelId, User user, String content, boolean isAction,
@@ -435,13 +460,18 @@ public class ChatHandler implements Handler {
         if (notificationHub != null) {
             notificationHub.broadcastChatMessage(message, uid -> canAccessChannel(uid, channelId));
         }
-        if (publishBridge && (channelId == 1 || channelId == 2 || channelId == 3)) {
-            ChatBridgePublisher pub = this.bridgePublisher;
-            if (pub != null) {
-                pub.publish(channelName(channelId), user.id, user.name, content);
-            }
-        }
+        if (publishBridge) publish(channelId, user, new Action(content, isAction).forStable());
         return message;
+    }
+
+    private void publish(int channelId, User user, String content) {
+        PublicChannels.Channel channel = publicChannels.byId(channelId);
+        int[] pair = pmPairsByChannel.get(channelId);
+        if (channel != null && bridgePublisher != null) {
+            bridgePublisher.publish(channel.name(), user.id, user.name, content);
+        } else if (pair != null && privatePublisher != null) {
+            privatePublisher.publish(user.id, user.name, pair[0] == user.id ? pair[1] : pair[0], content);
+        }
     }
 
     public void handleGetUpdates(@NotNull Context ctx) {
@@ -453,7 +483,7 @@ public class ChatHandler implements Handler {
         }
 
         List<Map<String, Object>> newMsgs = new ArrayList<>();
-        Set<Integer> joined = (userId > 0) ? userJoinedChannels.getOrDefault(userId, Set.of(1, 3)) : Set.of(1, 3);
+        Set<Integer> joined = joinedChannels(userId);
         Set<Integer> blocked = userId > 0 ? new HashSet<>(databaseManager.users().findBlockedUserIds(userId)) : Collections.emptySet();
 
         for (Map<String, Object> msg : allMessages) {
@@ -462,25 +492,14 @@ public class ChatHandler implements Handler {
                 int chId = (msg.get("channel_id") instanceof Number n) ? n.intValue() : 0;
                 int senderId = (msg.get("sender_id") instanceof Number n) ? n.intValue() : -1;
                 if (senderId > 0 && blocked.contains(senderId)) continue;
-                if (chId == 1 || chId == 3 || joined.contains(chId)) {
+                if (joined.contains(chId)) {
                     newMsgs.add(msg);
                 }
             }
         }
 
         List<Map<String, Object>> presence = new ArrayList<>();
-        presence.add(formatChannel(1, "#osu", "General chat", "PUBLIC", true));
-        presence.add(formatChannel(3, "#announce", "Server announcements", "ANNOUNCE", true));
-        if (userId > 0 && userJoinedChannels.containsKey(userId)) {
-            for (int chId : userJoinedChannels.get(userId)) {
-                if (chId != 1 && chId != 3) {
-                    boolean isPm = pmPairsByChannel.containsKey(chId);
-                    presence.add(formatChannel(chId, channelName(chId),
-                            isPm ? "Direct message" : (isRoomChannel(chId) ? "Multiplayer Room" : "Chat"),
-                            isPm ? "PM" : (isRoomChannel(chId) ? "MULTIPLAYER" : "PUBLIC"), true));
-                }
-            }
-        }
+        for (int id : joined) presence.add(describe(id, userId, true));
 
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("messages", newMsgs);
@@ -499,7 +518,8 @@ public class ChatHandler implements Handler {
             ctx.status(401).json(Map.of("error", "Unauthorized"));
             return;
         }
-        if (channelId != 1 && channelId != 2 && channelId != 3 && !isRoomChannel(channelId)) {
+        PublicChannels.Channel publicChannel = publicChannels.byId(channelId);
+        if (publicChannel != null ? !publicChannel.mayRead(privilegesOf(userId)) : !isRoomChannel(channelId)) {
             ctx.status(403).json(Map.of("error", "This channel cannot be joined"));
             return;
         }
@@ -508,9 +528,7 @@ public class ChatHandler implements Handler {
             return;
         }
         userJoinedChannels.computeIfAbsent(userId, k -> ConcurrentHashMap.newKeySet()).add(channelId);
-        Map<String, Object> ch = formatChannel(channelId, channelName(channelId),
-                channelId == 2 ? "Multiplayer lobby chat" : (channelId == 3 ? "Server announcements" : (isRoomChannel(channelId) ? "Multiplayer Room" : "Chat")),
-                channelId == 3 ? "ANNOUNCE" : (isRoomChannel(channelId) ? "MULTIPLAYER" : "PUBLIC"), true);
+        Map<String, Object> ch = describe(channelId, userId, true);
         if (notificationHub != null && userId > 0) {
             notificationHub.notifyChannelJoin(userId, ch);
         }
@@ -524,8 +542,7 @@ public class ChatHandler implements Handler {
             Set<Integer> set = userJoinedChannels.get(userId);
             if (set != null) set.remove(channelId);
         }
-        Map<String, Object> ch = formatChannel(channelId, channelName(channelId), "Chat",
-                channelId == 3 ? "ANNOUNCE" : (isRoomChannel(channelId) ? "MULTIPLAYER" : "PUBLIC"), false);
+        Map<String, Object> ch = describe(channelId, userId, false);
         if (notificationHub != null && userId > 0) {
             notificationHub.notifyChannelPart(userId, ch);
         }
@@ -536,14 +553,50 @@ public class ChatHandler implements Handler {
         ctx.status(200).json(Map.of("success", true));
     }
 
-    private Map<String, Object> formatChannel(int channelId, String name, String desc, String type, boolean joined) {
+    /** The channels the player has open: those everybody is in, and what they joined. */
+    private Set<Integer> joinedChannels(int userId) {
+        Set<Integer> joined = new LinkedHashSet<>();
+        int privileges = privilegesOf(userId);
+        for (PublicChannels.Channel channel : publicChannels.all()) {
+            if (channel.autoJoin() && channel.mayRead(privileges)) joined.add(channel.id());
+        }
+        for (int id : userJoinedChannels.getOrDefault(userId, Set.of())) {
+            if (canAccessChannel(userId, id)) joined.add(id);
+        }
+        return joined;
+    }
+
+    private int privilegesOf(int userId) {
+        User user = userId > 0 ? databaseManager.users().findUserById(userId) : null;
+        return user != null ? user.privileges : 1;
+    }
+
+    private Map<String, Object> describe(int channelId, int viewerId, boolean joined) {
+        PublicChannels.Channel known = publicChannels.byId(channelId);
+        int[] pair = pmPairsByChannel.get(channelId);
+        String name = "#multiplayer";
+        String description = "Multiplayer Room";
+        String type = "MULTIPLAYER";
+        if (known != null) {
+            name = known.name();
+            description = known.topic();
+            type = channelId == 3 ? "ANNOUNCE" : "PUBLIC";
+        } else if (pair != null) {
+            User other = databaseManager.users().findUserById(pair[0] == viewerId ? pair[1] : pair[0]);
+            name = other != null ? other.name : "Unknown";
+            description = "Direct message";
+            type = "PM";
+        }
+
         Map<String, Object> channel = new LinkedHashMap<>();
         channel.put("channel_id", channelId);
         channel.put("name", name);
-        channel.put("description", desc);
+        channel.put("description", description);
         channel.put("type", type);
         channel.put("moderated", false);
         channel.put("joined", joined);
+        // The game needs to know who a private channel is with.
+        if (pair != null) channel.put("users", List.of(pair[0], pair[1]));
         return channel;
     }
 
@@ -578,14 +631,6 @@ public class ChatHandler implements Handler {
         senderObj.put("is_supporter", user.donorEnd > (System.currentTimeMillis() / 1000));
         senderObj.put("profile_colour", null);
         return senderObj;
-    }
-
-    private static String channelName(int channelId) {
-        if (channelId == 1) return "#osu";
-        if (channelId == 2) return "#lobby";
-        if (channelId == 3) return "#announce";
-        if (channelId > 1000 && channelId < 100_000) return "#multiplayer";
-        return "#channel_" + channelId;
     }
 
     private int getOrCreatePmChannel(int userA, int userB) {
@@ -656,11 +701,11 @@ public class ChatHandler implements Handler {
         return roomPass == null || roomPass.isBlank() || roomPass.equals(password);
     }
 
-    /** #osu, #lobby and #announce are public; PM and room channels require membership. */
+    /** Public channels depend on the privileges; PM and room channels require membership. */
     private boolean canAccessChannel(int userId, int channelId) {
-        if (channelId == 1 || channelId == 3) return true;
+        PublicChannels.Channel publicChannel = publicChannels.byId(channelId);
+        if (publicChannel != null) return publicChannel.mayRead(privilegesOf(userId));
         if (userId <= 0) return false;
-        if (channelId == 2) return true;
         int[] pmPair = pmPairsByChannel.get(channelId);
         if (pmPair != null) {
             return pmPair[0] == userId || pmPair[1] == userId;

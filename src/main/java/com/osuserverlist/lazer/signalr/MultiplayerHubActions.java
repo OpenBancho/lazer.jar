@@ -365,10 +365,8 @@ class MultiplayerHubActions {
                 packer.packInt(newState.value);
             });
 
-            if (room.state == RoomState.WAITING_FOR_LOAD) {
-                if (allReadyForGameplay(room) && (newState == UserState.READY_FOR_GAMEPLAY || newState == UserState.LOADED)) {
-                    startGameplay(room);
-                }
+            if (room.state == RoomState.WAITING_FOR_LOAD && allReadyForGameplay(room) && anyoneLoaded(room)) {
+                startGameplay(room);
             }
 
             if ((room.state == RoomState.PLAYING || room.state == RoomState.WAITING_FOR_LOAD)
@@ -390,8 +388,7 @@ class MultiplayerHubActions {
                 if (!anyonePlaying && room.matchState != null) {
                     completeGameplay(room);
                 } else if (!anyonePlaying) {
-                    room.state = RoomState.OPEN;
-                    hub.broadcastToRoom(room, "RoomStateChanged", 1, packer -> packer.packInt(RoomState.OPEN.value));
+                    reopen(room);
                 }
             }
             checkAutoStart(room);
@@ -754,24 +751,24 @@ class MultiplayerHubActions {
         return participants > 0;
     }
 
+    /** How long the games have to load the map. */
+    private static final long LOAD_MS = 30_000;
+
     private void triggerMatchStart(Room room, int initiatorUserId) {
+        List<RoomUser> players = room.users.values().stream().filter(MultiplayerHubActions::canPlay).toList();
+        if (players.isEmpty()) return;
         stopCountdown(room, -1);
-        multiplayerManager.startMatch(room.roomId, initiatorUserId);
+        if (!multiplayerManager.startMatch(room.roomId, initiatorUserId)) return;
 
-        room.introSkipPassed = false;
-        for (RoomUser u : room.users.values()) {
-            u.votedToSkipIntro = false;
-            if (u.state != UserState.SPECTATING) {
-                u.state = UserState.WAITING_FOR_LOAD;
-                hub.broadcastToRoom(room, "UserStateChanged", 2, packer -> {
-                    packer.packInt(u.userId);
-                    packer.packInt(UserState.WAITING_FOR_LOAD.value);
-                });
-            }
-        }
+        startGameplayFor(room, players);
+        // One game that hangs must not keep everybody else waiting.
+        startCountdown(room, LOAD_MS, "force_start", 0, () -> stopLoading(room));
+    }
 
-        hub.broadcastToRoom(room, "RoomStateChanged", 1, packer -> packer.packInt(RoomState.WAITING_FOR_LOAD.value));
-        hub.broadcastToRoom(room, "LoadRequested", 0, null);
+    /** Whoever has the map plays, ready or not. The others stay in the room. */
+    private static boolean canPlay(RoomUser user) {
+        return user.state == UserState.READY
+                || user.state == UserState.IDLE && user.beatmapAvailability.state == MatchmakingMatch.LOCALLY_AVAILABLE;
     }
 
     // --- used by the matches of quick play and ranked play, which have no host who would do it ---
@@ -835,7 +832,7 @@ class MultiplayerHubActions {
         Room room = multiplayerManager.getRoom(session.currentRoomId);
         if (room != null) {
             if (invocationId != null) hub.sendVoidCompletion(session, invocationId);
-            triggerMatchStart(room, session.userId);
+            if (room.state == RoomState.OPEN && room.hostUserId == session.userId) triggerMatchStart(room, session.userId);
         } else if (invocationId != null) {
             hub.sendVoidCompletion(session, invocationId);
         }
@@ -854,13 +851,12 @@ class MultiplayerHubActions {
                 packer.packInt(UserState.IDLE.value);
             });
             hub.sendInvocation(session, "GameplayAborted", 1, packer -> packer.packInt(0));
-            if (room.matchState != null && room.state == RoomState.WAITING_FOR_LOAD && allReadyForGameplay(room)) {
+            if (room.state == RoomState.WAITING_FOR_LOAD && allReadyForGameplay(room)) {
                 startGameplay(room);
             } else if (room.matchState != null && room.state != RoomState.OPEN && allFinishedGameplay(room)) {
                 completeGameplay(room);
             } else if (allFinishedGameplay(room) && room.state != RoomState.OPEN) {
-                room.state = RoomState.OPEN;
-                hub.broadcastToRoom(room, "RoomStateChanged", 1, packer -> packer.packInt(RoomState.OPEN.value));
+                reopen(room);
             }
         }
         if (invocationId != null) hub.sendVoidCompletion(session, invocationId);
@@ -869,6 +865,7 @@ class MultiplayerHubActions {
     private void handleAbortMatch(ClientSession session, String invocationId) {
         Room room = multiplayerManager.getRoom(session.currentRoomId);
         if (room != null) {
+            stopCountdown(room, -1);
             multiplayerManager.abortMatch(room.roomId);
             for (RoomUser u : room.users.values()) {
                 u.state = UserState.IDLE;
@@ -1077,16 +1074,20 @@ class MultiplayerHubActions {
     }
 
     private boolean allReadyForGameplay(Room room) {
-        if (room.matchState != null) {
-            // players without the map are not waited for
-            return room.users.values().stream().noneMatch(u -> u.state == UserState.WAITING_FOR_LOAD);
-        }
-        for (RoomUser u : room.users.values()) {
-            if (u.state != UserState.READY_FOR_GAMEPLAY && u.state != UserState.LOADED && u.state != UserState.SPECTATING) {
-                return false;
-            }
-        }
-        return true;
+        // players without the map are not waited for
+        return room.users.values().stream().noneMatch(u -> u.state == UserState.WAITING_FOR_LOAD);
+    }
+
+    private static boolean anyoneLoaded(Room room) {
+        return room.users.values().stream()
+                .anyMatch(u -> u.state == UserState.LOADED || u.state == UserState.READY_FOR_GAMEPLAY);
+    }
+
+    /** The round ended without anybody having played it, so its map stays the next one. */
+    private void reopen(Room room) {
+        if (room.matchState == null) stopCountdown(room, -1);
+        room.state = RoomState.OPEN;
+        hub.broadcastToRoom(room, "RoomStateChanged", 1, packer -> packer.packInt(RoomState.OPEN.value));
     }
 
     private boolean allFinishedGameplay(Room room) {
@@ -1113,6 +1114,13 @@ class MultiplayerHubActions {
             // everyone gave up or left before it began
             completeGameplay(room);
             return;
+        }
+        if (room.matchState == null) {
+            if (allFinishedGameplay(room)) {
+                reopen(room);
+                return;
+            }
+            stopCountdown(room, -1);
         }
         room.state = RoomState.PLAYING;
         hub.broadcastToRoom(room, "RoomStateChanged", 1, packer -> packer.packInt(RoomState.PLAYING.value));

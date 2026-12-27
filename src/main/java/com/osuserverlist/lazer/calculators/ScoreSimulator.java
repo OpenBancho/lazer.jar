@@ -139,6 +139,32 @@ public class ScoreSimulator {
     }
 
     /**
+     * Whether a play cannot have happened on the map, whatever the player did. The limits have room for the small differences
+     * between the servers that count the combo of a map, and for the mods and conversions that change the objects.
+     *
+     * @return what is wrong, or null
+     */
+    public static String impossible(BeatmapRecord beatmap, int effectiveMode, java.util.List<?> apiMods,
+                                    int maxCombo, int hits, int objectCount, long totalScore) {
+        if (maxCombo < 0 || hits < 0 || objectCount < 0 || totalScore < 0) return "a count is negative";
+        if (beatmap == null || beatmap.maxCombo <= 0) return null;
+
+        int ruleset = effectiveMode % 4;
+        boolean sameObjects = beatmap.mode == ruleset && ruleset != 3 && !hasMod(apiMods, "TP");
+        long limit = sameObjects ? beatmap.maxCombo + beatmap.maxCombo / 50 + 5 : beatmap.maxCombo * 10L + 50;
+        if (maxCombo > limit) return "the combo is higher than the map allows";
+        if (hits > limit || objectCount > limit) return "there are more hits than the map has";
+        // A million, the mods, and what fast spinning brings on a map that is nothing but one spinner.
+        if (beatmap.totalLength > 0 && totalScore > 2_000_000L + 2_000L * beatmap.totalLength) return "the score is higher than possible";
+        return null;
+    }
+
+    private static boolean hasMod(java.util.List<?> apiMods, String acronym) {
+        return apiMods != null && apiMods.stream()
+                .anyMatch(mod -> acronym.equals(mod instanceof java.util.Map<?, ?> m ? m.get("acronym") : mod));
+    }
+
+    /**
      * Fully validates and simulates the submitted score on the server.
      */
     public static SimulationResult simulateAndValidate(

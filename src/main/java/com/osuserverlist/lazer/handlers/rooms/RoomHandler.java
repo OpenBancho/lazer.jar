@@ -617,6 +617,12 @@ public class RoomHandler implements Handler {
         int rulesetId = (item != null) ? item.rulesetId : 0;
         String checksum = (item != null && item.beatmapChecksum != null) ? item.beatmapChecksum : "";
 
+        String playedHash = ctx.formParam("beatmap_hash");
+        if (item != null && !item.freestyle && playedHash != null && !checksum.isBlank() && !playedHash.equalsIgnoreCase(checksum)) {
+            ctx.status(422).json(Map.of("error", "invalid or missing beatmap_hash"));
+            return;
+        }
+
         RoomScoreToken token = multiplayerManager.createScoreToken(roomId, playlistItemId, userId, beatmapId, rulesetId, checksum);
 
         Map<String, Object> resp = new LinkedHashMap<>();
@@ -746,6 +752,14 @@ public class RoomHandler implements Handler {
         }
 
         int effectiveMode = UserResponseBuilder.getEffectiveMode(rulesetId, modsBitmask);
+
+        String impossible = ScoreSimulator.impossible(beatmap, effectiveMode, modsList, maxCombo,
+                n300 + n100 + n50 + nmiss + ngeki + nkatu, objectCount, Math.max(totalScore, totalScoreWithoutMods));
+        if (impossible != null) {
+            logger.warn("Rejected an impossible score: user={} map={} reason={}", user.id, token.beatmapId, impossible);
+            ctx.status(422).json(Map.of("error", "Score rejected: " + impossible));
+            return;
+        }
 
         String problem = databaseManager.plugins().scoreProblem(new ScoreAttempt(user.id,
                 beatmap != null ? beatmap.maxCombo : 0, beatmap != null ? beatmap.totalLength : 0, effectiveMode,

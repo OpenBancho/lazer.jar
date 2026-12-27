@@ -51,16 +51,69 @@ public class SoloScoreHandler {
         public volatile Map<String, Object> cachedResponse = null;
 
         public ScoreTokenInfo(long id, int userId, int beatmapId, int rulesetId, String beatmapHash) {
+            this(id, userId, beatmapId, rulesetId, beatmapHash, System.currentTimeMillis());
+        }
+
+        ScoreTokenInfo(long id, int userId, int beatmapId, int rulesetId, String beatmapHash, long createdAtEpochMs) {
             this.id = id;
             this.userId = userId;
             this.beatmapId = beatmapId;
             this.rulesetId = rulesetId;
             this.beatmapHash = beatmapHash;
-            this.createdAtEpochMs = System.currentTimeMillis();
+            this.createdAtEpochMs = createdAtEpochMs;
         }
     }
 
     private final Map<Long, ScoreTokenInfo> scoreTokens = new ConcurrentHashMap<>();
+
+    private static final int TOKEN_LIFE_SECONDS = 7200;
+
+    /** Also kept outside of this server, so that whoever is playing while it restarts does not lose the play. */
+    private void keep(ScoreTokenInfo token) {
+        inRedis(jedis -> jedis.setex(redisKey(token.id), TOKEN_LIFE_SECONDS, token.userId + "|" + token.beatmapId + "|"
+                + token.rulesetId + "|" + token.createdAtEpochMs + "|" + (token.beatmapHash == null ? "" : token.beatmapHash)));
+    }
+
+    private void forget(ScoreTokenInfo token) {
+        inRedis(jedis -> jedis.del(redisKey(token.id)));
+    }
+
+    private ScoreTokenInfo findToken(long id) {
+        ScoreTokenInfo known = scoreTokens.get(id);
+        if (known != null) return known;
+        String stored = inRedis(jedis -> jedis.get(redisKey(id)));
+        if (stored == null) return null;
+        String[] f = stored.split("\\|", 5);
+        ScoreTokenInfo token = new ScoreTokenInfo(id, Integer.parseInt(f[0]), Integer.parseInt(f[1]), Integer.parseInt(f[2]),
+                f[4], Long.parseLong(f[3]));
+        ScoreTokenInfo other = scoreTokens.putIfAbsent(id, token);
+        return other != null ? other : token;
+    }
+
+    private static String redisKey(long id) {
+        return "lazer:score-token:" + id;
+    }
+
+    private <T> T inRedis(java.util.function.Function<redis.clients.jedis.Jedis, T> work) {
+        redis.clients.jedis.JedisPool pool = databaseManager.getJedisPool();
+        if (pool == null) return null;
+        try (redis.clients.jedis.Jedis jedis = pool.getResource()) {
+            return work.apply(jedis);
+        } catch (redis.clients.jedis.exceptions.JedisException e) {
+            logger.warn("Score token not kept in Redis: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    /** Whether the player has the version of the map that this server knows. Another file under its id could be anything. */
+    private boolean isKnownVersion(int beatmapId, String hash) {
+        if (hash == null || hash.isBlank()) return false;
+        BeatmapRecord beatmap = databaseManager.beatmaps().findBeatmapById(beatmapId);
+        if (beatmap == null || hash.equalsIgnoreCase(beatmap.md5)) return true;
+        // The map may have been updated since it was stored here.
+        BeatmapRecord sameHash = databaseManager.beatmaps().findBeatmapByMd5(hash);
+        return sameHash != null && sameHash.id == beatmapId;
+    }
 
     public SoloScoreHandler(AuthService authService, DatabaseManager databaseManager, ServerConfig config,
                             com.osuserverlist.lazer.signalr.SpectatorHub spectatorHub) {
@@ -116,6 +169,12 @@ public class SoloScoreHandler {
             beatmapHash = ctx.queryParam("beatmap_hash");
         }
 
+        if (!isKnownVersion(beatmapId, beatmapHash)) {
+            logger.info("No score token for user {}: beatmap {} with an unknown hash", user.id, beatmapId);
+            ctx.status(422).json(Map.of("error", "invalid or missing beatmap_hash"));
+            return;
+        }
+
         // Clean up expired tokens (> 2 hours old)
         long now = System.currentTimeMillis();
         scoreTokens.entrySet().removeIf(entry -> now - entry.getValue().createdAtEpochMs > 7200000L);
@@ -123,6 +182,7 @@ public class SoloScoreHandler {
         long tokenId = Math.abs(RANDOM.nextLong() % 9000000000L) + 1000000000L;
         ScoreTokenInfo tokenInfo = new ScoreTokenInfo(tokenId, user.id, beatmapId, rulesetId, beatmapHash);
         scoreTokens.put(tokenId, tokenInfo);
+        keep(tokenInfo);
 
         logger.info("Created score token {} for user {} on beatmap {} (mode: {})", tokenId, user.id, beatmapId, rulesetId);
         ctx.status(200).json(Map.of("id", tokenId));
@@ -146,7 +206,7 @@ public class SoloScoreHandler {
             return;
         }
 
-        ScoreTokenInfo tokenInfo = scoreTokens.get(token);
+        ScoreTokenInfo tokenInfo = findToken(token);
 
         // Hash of exactly what the client sent: the anti-cheat server signs the same bytes.
         String bodySha256 = sha256Hex(ctx.bodyAsBytes());
@@ -240,6 +300,14 @@ public class SoloScoreHandler {
         int timeElapsed = (int) Math.max(0L, System.currentTimeMillis() - tokenInfo.createdAtEpochMs);
 
         int effectiveMode = UserResponseBuilder.getEffectiveMode(rulesetId, modsBitmask);
+
+        String impossible = ScoreSimulator.impossible(beatmap, effectiveMode, modsList, maxCombo,
+                n300 + n100 + n50 + nmiss + ngeki + nkatu, objectCount, Math.max(totalScore, totalScoreWithoutMods));
+        if (impossible != null) {
+            logger.warn("Rejected an impossible score: user={} map={} reason={}", user.id, beatmapId, impossible);
+            ctx.status(422).json(Map.of("error", "Score rejected: " + impossible));
+            return;
+        }
 
         String problem = databaseManager.plugins().scoreProblem(new ScoreAttempt(user.id,
                 beatmap != null ? beatmap.maxCombo : 0, beatmap != null ? beatmap.totalLength : 0, effectiveMode,
@@ -377,6 +445,7 @@ public class SoloScoreHandler {
         databaseManager.plugins().scoreSaved(new ScoreSavedEvent(token, user.id, user.name, beatmapId, bodySha256, sc.id));
         tokenInfo.cachedResponse = response;
         tokenInfo.submitted = true;
+        forget(tokenInfo);
 
         logger.info("Score {} submitted successfully for user {} on beatmap {}: score={}, pp={}, rank={}",
                 sc.id, user.id, beatmapId, sc.score, sc.pp, sc.grade);

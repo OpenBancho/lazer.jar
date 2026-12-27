@@ -184,7 +184,7 @@ public class UserExtrasHandler {
         String sql = """
                 SELECT s.id, s.grade, s.mode, s.play_time, m.id AS map_id, m.artist, m.title, m.version,
                        (SELECT COUNT(*) + 1 FROM scores o JOIN users ou ON ou.id = o.userid AND (ou.priv & 1) = 1 WHERE o.map_md5 = s.map_md5 AND o.mode = s.mode
-                          AND o.status = 2 AND o.grade != 'F' AND (o.pp > s.pp OR (o.pp = s.pp AND o.score > s.score))) AS board_rank
+                          AND o.status = 2 AND o.grade != 'F' AND IF(s.mode >= 4, o.pp > s.pp, o.score > s.score)) AS board_rank
                 FROM scores s JOIN maps m ON m.md5 = s.map_md5
                 WHERE s.userid = ? AND s.status = 2 AND s.grade IN ('S','SH','X','XH')
                 ORDER BY s.play_time DESC LIMIT ? OFFSET ?

@@ -19,7 +19,10 @@ public class OAuthHandler implements Handler {
     private static final Logger logger = LoggerFactory.getLogger(OAuthHandler.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    /** 10 failed logins per 15 minutes, counted per IP and per account name. */
+    /**
+     * 10 failed logins per 15 minutes, counted per IP and per account name. The one of the account does not hold for addresses
+     * the player has logged in from before, which have their own. Otherwise anybody could lock a player out.
+     */
     private static final com.osuserverlist.lazer.auth.RateLimiter LOGIN_LIMIT =
             new com.osuserverlist.lazer.auth.RateLimiter(10, 15 * 60_000L);
 
@@ -82,7 +85,8 @@ public class OAuthHandler implements Handler {
 
         String limitUser = username == null ? "" : username.trim().toLowerCase();
         if (LOGIN_LIMIT.isBlocked("ip:" + clientIp)
-                || (!limitUser.isEmpty() && LOGIN_LIMIT.isBlocked("user:" + limitUser))
+                || LOGIN_LIMIT.isBlocked("user:" + limitUser + "|" + clientIp)
+                || (LOGIN_LIMIT.isBlocked("user:" + limitUser) && !authService.isKnownAddress(limitUser, clientIp))
                 || (refreshToken != null && LOGIN_LIMIT.isBlocked("ip:" + clientIp))) {
             logger.warn("Login rate limit hit: ip={} user={}", clientIp, limitUser);
             ctx.header("Retry-After", "900");
@@ -124,10 +128,13 @@ public class OAuthHandler implements Handler {
             if (pair == null) {
                 LOGIN_LIMIT.recordFailure("ip:" + clientIp);
                 LOGIN_LIMIT.recordFailure("user:" + limitUser);
+                LOGIN_LIMIT.recordFailure("user:" + limitUser + "|" + clientIp);
                 sendError(ctx, 401, "invalid_grant", "Invalid username or password.");
                 return;
             }
             LOGIN_LIMIT.reset("user:" + limitUser);
+            LOGIN_LIMIT.reset("user:" + limitUser + "|" + clientIp);
+            authService.rememberAddress(limitUser, clientIp);
 
             TokenStore.TokenData tokenData = authService.resolveUnverifiedToken(pair.accessToken);
             if (tokenData != null) {

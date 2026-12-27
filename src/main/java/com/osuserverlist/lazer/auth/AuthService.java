@@ -46,6 +46,19 @@ public class AuthService {
         return match;
     }
 
+    /** Whether the player has logged in to lazer from this address in the last 90 days. */
+    public boolean isKnownAddress(String username, String ip) {
+        return tokenStore.has(addressKey(username, ip));
+    }
+
+    public void rememberAddress(String username, String ip) {
+        tokenStore.keep(addressKey(username, ip), 90 * 86_400);
+    }
+
+    private static String addressKey(String username, String ip) {
+        return "lazer:login-address:" + username.replace(' ', '_') + "|" + ip;
+    }
+
     public static String bearerToken(Context ctx) {
         String header = ctx.header("Authorization");
         return header != null && header.regionMatches(true, 0, "Bearer ", 0, 7) ? header.substring(7).trim() : null;

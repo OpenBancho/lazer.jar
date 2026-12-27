@@ -167,7 +167,11 @@ public class MultiplayerHub {
     }
 
     void register(ClientSession session) {
-        userSessions.put(session.userId, session);
+        ClientSession old = userSessions.put(session.userId, session);
+        if (old == null || old == session) return;
+        // The player reconnected before the old connection was noticed to be gone. Its seat would stay taken for good.
+        actions.disconnected(old);
+        if (old.handshaken) sendInvocation(old, "DisconnectRequested", 0, null);
     }
 
     public void disconnectUser(int userId) {

@@ -792,9 +792,6 @@ public class MultiplayerManager {
         if (room == null || (hostUserId > 0 && room.hostUserId != hostUserId)) return false;
 
         room.state = RoomState.WAITING_FOR_LOAD;
-        for (RoomUser u : room.users.values()) {
-            u.state = UserState.WAITING_FOR_LOAD;
-        }
         room.lastActivity = System.currentTimeMillis();
         addEvent(roomId, hostUserId, room.settings.playlistItemId, "match_started", Map.of());
         logger.info("Match starting in room {}", roomId);

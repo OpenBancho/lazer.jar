@@ -33,6 +33,17 @@ public class CrossServerBridge {
         void onChatMessage(String channel, int userId, String username, String message);
     }
 
+    @FunctionalInterface
+    public interface PrivateMessageListener {
+        void onPrivateMessage(int userId, String username, int targetId, String message, boolean isMail);
+    }
+
+    private volatile PrivateMessageListener onPrivateMessage;
+
+    public void setPrivateMessageListener(PrivateMessageListener listener) {
+        this.onPrivateMessage = listener;
+    }
+
     private final TokenStore tokenStore;
     private final DatabaseManager db;
     private final IntConsumer onUserRestrict;
@@ -155,6 +166,11 @@ public class CrossServerBridge {
                         onChatMessage.onChatMessage(channel, userId, username, message);
                     }
                 }
+                case "private_message" -> {
+                    if (SOURCE.equalsIgnoreCase(node.path("source").asText("")) || onPrivateMessage == null) return;
+                    onPrivateMessage.onPrivateMessage(node.path("user_id").asInt(0), node.path("username").asText(""),
+                            node.path("target_id").asInt(0), node.path("message").asText(""), node.path("mail").asBoolean(false));
+                }
                 default -> logger.debug("Ignoring unknown bjar:events type '{}'", type);
             }
         } catch (Exception e) {
@@ -177,6 +193,11 @@ public class CrossServerBridge {
         payload.put("username", username != null ? username : "");
         payload.put("message", message);
         publish(payload);
+    }
+
+    public void publishPrivateMessage(int userId, String username, int targetId, String message) {
+        publish(Map.of("type", "private_message", "source", SOURCE, "user_id", userId, "username", username,
+                "target_id", targetId, "message", message));
     }
 
     private void publish(Map<String, Object> payload) {

@@ -89,16 +89,32 @@ public class ScoreRepository {
         }
     }
 
+    /**
+     * Whether the score s2 is above the score s on a leaderboard. They are sorted by pp in the relax modes and by score in the
+     * others, the same way as in stable and on the website. Which play of a player counts is decided by pp everywhere.
+     */
+    static final String BETTER_ON_LEADERBOARD = "IF(s.mode >= 4, s2.pp > s.pp OR (s2.pp = s.pp AND s2.id < s.id), "
+            + "s2.score > s.score OR (s2.score = s.score AND s2.id < s.id))";
+
+    /** The play with the most pp counts, and only without a difference the score decides. */
+    static boolean beats(float pp, long score, float otherPp, long otherScore) {
+        return pp > otherPp || (pp == otherPp && score > otherScore);
+    }
+
     int findScoreRank(Connection conn, String mapMd5, int mode, float pp, long classicScore) throws SQLException {
         if (mapMd5 == null || mapMd5.isBlank()) return 1;
         String sql = "SELECT COUNT(*) + 1 FROM scores s JOIN users u ON u.id = s.userid AND (u.priv & 1) = 1 "
-                + "WHERE s.map_md5 = ? AND s.mode = ? AND s.status = 2 AND s.grade != 'F' AND (s.pp > ? OR (s.pp = ? AND s.score > ?))";
+                + "WHERE s.map_md5 = ? AND s.mode = ? AND s.status = 2 AND s.grade != 'F' AND "
+                + (mode >= 4 ? "(s.pp > ? OR (s.pp = ? AND s.score > ?))" : "s.score > ?");
         try (PreparedStatement stmt = conn.prepareStatement(sql)) {
             stmt.setString(1, mapMd5);
             stmt.setInt(2, mode);
-            stmt.setFloat(3, pp);
-            stmt.setFloat(4, pp);
-            stmt.setLong(5, classicScore);
+            int p = 3;
+            if (mode >= 4) {
+                stmt.setFloat(p++, pp);
+                stmt.setFloat(p++, pp);
+            }
+            stmt.setLong(p, classicScore);
             try (ResultSet rs = stmt.executeQuery()) {
                 if (rs.next()) return rs.getInt(1);
             }
@@ -115,7 +131,7 @@ public class ScoreRepository {
                     + "SELECT 1 FROM scores s2 JOIN users u2 ON u2.id = s2.userid "
                     + "WHERE s2.map_md5 = s.map_md5 AND s2.mode = s.mode AND s2.status = 2 AND s2.grade != 'F' "
                     + "AND (u2.priv & 1) > 0 "
-                    + "AND (s2.pp > s.pp OR (s2.pp = s.pp AND s2.score > s.score))"
+                    + "AND " + BETTER_ON_LEADERBOARD
                     + ") ORDER BY s.pp DESC, s.score DESC ");
         } else if ("pinned".equalsIgnoreCase(type)) {
             sql.append(" AND s.id IN (SELECT score_id FROM score_pins WHERE user_id = s.userid) AND s.status != -1"
@@ -184,7 +200,7 @@ public class ScoreRepository {
         } else if ("friend".equals(normalizedType)) {
             sql.append(" AND (s.userid = ? OR s.userid IN (SELECT user2 FROM relationships WHERE user1 = ? AND type = 'friend')) ");
         }
-        sql.append(" ORDER BY s.pp DESC, s.score DESC LIMIT ?");
+        sql.append(mode >= 4 ? " ORDER BY s.pp DESC, s.score DESC, s.id LIMIT ?" : " ORDER BY s.score DESC, s.id LIMIT ?");
 
         List<ScoreRecord> list = new ArrayList<>();
         try (Connection conn = db.getConnection();
@@ -387,7 +403,7 @@ public class ScoreRepository {
                     }
                 }
 
-                boolean isPersonalBest = passed && (!hasPreviousBest || (mapStatus > 0 && pp > 0 ? pp > prevBestPp : classicScore > prevBestScore));
+                boolean isPersonalBest = passed && (!hasPreviousBest || beats(pp, classicScore, prevBestPp, prevBestScore));
                 int newStatus = !passed ? 0 : (isPersonalBest ? 2 : 1);
 
                 if (isPersonalBest && prevBestId != -1) {
@@ -499,7 +515,8 @@ public class ScoreRepository {
                             case "S" -> s++;
                             case "A" -> a++;
                         }
-                        rscore += Math.max(0, classicScore - prevBestScore);
+                        // Less than before is possible: the best play is the one with the most pp.
+                        rscore += classicScore - prevBestScore;
                     }
                 }
 

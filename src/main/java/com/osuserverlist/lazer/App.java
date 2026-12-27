@@ -151,7 +151,8 @@ public class App {
         );
         ReportHandler reportHandler = new ReportHandler(authService, databaseManager, chatHandler, crossServerBridge);
         ScreenshotHandler screenshotHandler = new ScreenshotHandler(authService, config);
-        chatHandler.setBridgePublisher(crossServerBridge::publishChatMessage);
+        chatHandler.setBridgePublisher(crossServerBridge::publishChatMessage, crossServerBridge::publishPrivateMessage);
+        crossServerBridge.setPrivateMessageListener(chatHandler::receiveBridgedPrivateMessage);
 
         Javalin app = Javalin.create(javalinConfig -> {
             javalinConfig.jetty.threadPool = new org.eclipse.jetty.util.thread.QueuedThreadPool(250, 10, 60000);

@@ -104,6 +104,25 @@ public class TokenStore {
         }
     }
 
+    boolean has(String key) {
+        if (jedisPool == null) return false;
+        try (Jedis jedis = jedisPool.getResource()) {
+            return jedis.exists(key);
+        } catch (Exception e) {
+            logger.debug("Could not look up {}: {}", key, e.getMessage());
+            return false;
+        }
+    }
+
+    void keep(String key, long seconds) {
+        if (jedisPool == null) return;
+        try (Jedis jedis = jedisPool.getResource()) {
+            jedis.setex(key, seconds, "1");
+        } catch (Exception e) {
+            logger.debug("Could not keep {}: {}", key, e.getMessage());
+        }
+    }
+
     /** The account a refresh token belongs to, without consuming it; -1 when unknown. */
     public int peekRefreshUserId(String refreshToken) {
         if (refreshToken == null || refreshToken.isBlank()) return -1;
