@@ -52,6 +52,7 @@ public class RelationshipsHandler implements Handler {
             List<Map<String, Object>> result = new ArrayList<>();
             for (int id : friends) {
                 User user = databaseManager.users().findUserById(id);
+                if (user != null && AuthService.isRestricted(user)) continue;
                 Map<String, Object> targetMap = null;
                 if (user != null) {
                     UserStatistics stats = databaseManager.users().findUserStats(user.id, user.preferredMode);

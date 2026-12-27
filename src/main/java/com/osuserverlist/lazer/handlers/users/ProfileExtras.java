@@ -9,6 +9,7 @@ import com.osuserverlist.lazer.auth.TokenStore;
 import com.osuserverlist.lazer.database.DatabaseManager;
 import com.osuserverlist.lazer.models.User;
 import com.osuserverlist.lazer.models.UserStatistics;
+import com.osuserverlist.lazer.plugin.api.UserBadge;
 import io.javalin.http.Context;
 import org.jetbrains.annotations.NotNull;
 import org.slf4j.Logger;
@@ -56,6 +57,16 @@ public class ProfileExtras {
             self.doEnrich(root, user, stats, mode);
         } catch (Exception e) {
             logger.warn("Profile enrichment failed for user {}: {}", user.id, e.getMessage());
+        }
+        self.addPluginBadges(root, user);
+    }
+
+    @SuppressWarnings("unchecked")
+    private void addPluginBadges(Map<String, Object> root, User user) {
+        List<Map<String, Object>> badges = (List<Map<String, Object>>) root.get("badges");
+        for (UserBadge badge : db.plugins().userBadges(user.id)) {
+            badges.add(UserResponseBuilder.formatBadge(badge.description(), badge.imageUrl(), badge.url(),
+                    badge.awardedAt().toString(), db.getConfig()));
         }
     }
 

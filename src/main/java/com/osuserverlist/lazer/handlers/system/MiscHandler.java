@@ -1,13 +1,31 @@
 package com.osuserverlist.lazer.handlers.system;
 
+import com.osuserverlist.lazer.config.ServerConfig;
 import io.javalin.http.Context;
 import io.javalin.http.Handler;
 import org.jetbrains.annotations.NotNull;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Collections;
 import java.util.Map;
 
 public class MiscHandler implements Handler {
+    private final ServerConfig config;
+
+    public MiscHandler(ServerConfig config) {
+        this.config = config;
+    }
+
+    /** A file bancho.jar keeps, from our own data folder or the one next door; null when it is in neither. */
+    private static Path asset(String folder, String filename) {
+        for (String root : new String[] { "data", "../bancho.jar/data" }) {
+            Path file = Path.of(root, "assets", folder, filename).toAbsolutePath().normalize();
+            if (Files.isRegularFile(file)) return file;
+        }
+        return null;
+    }
+
     @Override
     public void handle(@NotNull Context ctx) throws Exception {
         String path = ctx.path();
@@ -15,7 +33,7 @@ public class MiscHandler implements Handler {
         if (path.contains("seasonal-backgrounds")) {
             ctx.status(200).json(Map.of(
                     "ends_at", "9999-12-31T23:59:59Z",
-                    "backgrounds", Collections.emptyList()
+                    "backgrounds", config.backgrounds().stream().map(url -> Map.of("url", url)).toList()
             ));
             return;
         }
@@ -28,13 +46,11 @@ public class MiscHandler implements Handler {
         if (path.startsWith("/api/v1/banner/")) {
             String filename = ctx.pathParam("file");
             if (filename.matches("[0-9A-Za-z_.-]+")) {
-                java.nio.file.Path file1 = java.nio.file.Path.of("data", "assets", "banners", filename).toAbsolutePath().normalize();
-                java.nio.file.Path file2 = java.nio.file.Path.of("..", "bancho.jar", "data", "assets", "banners", filename).toAbsolutePath().normalize();
-                java.nio.file.Path target = java.nio.file.Files.isRegularFile(file1) ? file1 : (java.nio.file.Files.isRegularFile(file2) ? file2 : null);
+                Path target = asset("banners", filename);
                 if (target != null) {
                     ctx.contentType("image/png");
                     ctx.header("Cache-Control", "public, max-age=60");
-                    ctx.result(java.nio.file.Files.readAllBytes(target));
+                    ctx.result(Files.readAllBytes(target));
                     return;
                 }
             }
@@ -49,13 +65,12 @@ public class MiscHandler implements Handler {
                 return;
             }
             String filename = id.endsWith(".png") ? id : (id + ".png");
-            java.nio.file.Path file1 = java.nio.file.Path.of("data", "assets", "avatars", filename).toAbsolutePath().normalize();
-            java.nio.file.Path file2 = java.nio.file.Path.of("..", "bancho.jar", "data", "assets", "avatars", filename).toAbsolutePath().normalize();
-            java.nio.file.Path target = java.nio.file.Files.isRegularFile(file1) ? file1 : (java.nio.file.Files.isRegularFile(file2) ? file2 : null);
+            Path target = asset("avatars", filename);
+            if (target == null) target = asset("avatars", "default.png");
             if (target != null) {
                 ctx.contentType("image/png");
                 ctx.header("Cache-Control", "public, max-age=60");
-                ctx.result(java.nio.file.Files.readAllBytes(target));
+                ctx.result(Files.readAllBytes(target));
                 return;
             }
             ctx.status(404).result("No such avatar.");

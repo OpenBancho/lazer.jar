@@ -1,12 +1,16 @@
 package com.osuserverlist.lazer.config;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.github.cdimascio.dotenv.Dotenv;
+
+import java.util.List;
 
 public class ServerConfig {
     public final int port;
     public final String level;
     public final String domain;
-    public final String serverName;
+    /** Until the staff panel sets one it is SERVER_NAME. */
+    private final String defaultName;
     public final String serverVersion;
 
     /** Where .osr replays are kept; empty = next to a sibling bancho.jar, else ./data/replays */
@@ -28,7 +32,7 @@ public class ServerConfig {
         this.port = Integer.parseInt(dotenv.get("PORT", "8000"));
         this.level = dotenv.get("LEVEL", "DEV");
         this.domain = dotenv.get("DOMAIN", "localhost:8000");
-        this.serverName = dotenv.get("SERVER_NAME", "lazer.jar");
+        this.defaultName = dotenv.get("SERVER_NAME", "lazer.jar");
         this.serverVersion = dotenv.get("SERVER_VERSION", "1.0.0");
 
         this.dbHost = dotenv.get("DB_HOST", "localhost");
@@ -60,13 +64,63 @@ public class ServerConfig {
         this.strictClient = clientMode.equals("strict");
     }
 
+    /** What administrators set in the website's staff panel. bancho.jar stores it, SettingsRepository reads it. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Customization(String serverName, String profileBanner, List<String> seasonalBackgrounds, Behaviour lazer) {
+        public static final Customization NONE = new Customization(null, null, null, null);
+    }
+
+    /** What is empty stays as it is in .env. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Behaviour(String clientMode, String directSearch, String directDownload) {
+    }
+
+    /** Replaced as a whole while requests are being answered. */
+    public volatile Customization customization = Customization.NONE;
+
+    public String serverName() {
+        String name = customization.serverName();
+        return name == null || name.isBlank() ? defaultName : name;
+    }
+
+    /** The banner of players without one of their own. */
+    public String profileBanner() {
+        String banner = customization.profileBanner();
+        return banner == null || banner.isBlank() ? "https://assets.ppy.sh/user-profile-covers/default.jpg" : banner;
+    }
+
+    /** Pictures behind the main menu of the game. */
+    public List<String> backgrounds() {
+        List<String> urls = customization.seasonalBackgrounds();
+        return urls == null ? List.of() : urls;
+    }
+
+    /** Where the beatmap search of the game comes from. */
+    public String beatmapSearch() {
+        return saved(customization.lazer() == null ? null : customization.lazer().directSearch(), directSearchV2);
+    }
+
+    public String beatmapDownload() {
+        return saved(customization.lazer() == null ? null : customization.lazer().directDownload(), directDownload);
+    }
+
+    private static String saved(String value, String otherwise) {
+        return value == null || value.isBlank() ? otherwise : value;
+    }
+
+    /** Takes the client mode of the staff panel. Only while starting: the plugins decide by it what they do. */
+    public void settleClientMode() {
+        strictClient = saved(customization.lazer() == null ? null : customization.lazer().clientMode(),
+                strictClient ? "strict" : "nonstrict").equals("strict");
+    }
+
     public final String osuApiKey;
     public final String directSearch;
-    public final String directSearchV2;
-    public final String directDownload;
+    private final String directSearchV2;
+    private final String directDownload;
 
     /** Keys (comma separated, 24+ characters each) that let another of our services, e.g. the website, act as staff. */
     public final String staffApiKeys;
     /** true: only clients an anti-cheat plugin vouches for may log in, see PluginHost.clientProblem */
-    public final boolean strictClient;
+    public boolean strictClient;
 }

@@ -2,25 +2,134 @@ package com.osuserverlist.lazer.auth;
 
 import com.osuserverlist.lazer.database.DatabaseManager;
 import com.osuserverlist.lazer.models.User;
+import io.javalin.http.Context;
 import org.bouncycastle.crypto.generators.OpenBSDBCrypt;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
 
 public class AuthService {
     private static final Logger logger = LoggerFactory.getLogger(AuthService.class);
 
-    /** The VERIFIED bit of Privileges, as bancho.jar defines it. */
+    /** Bits of Privileges, as bancho.jar defines them. */
+    private static final int UNRESTRICTED = 1;
     private static final int VERIFIED = 1 << 1;
+    /** Moderator, administrator or developer. */
+    public static final int STAFF_MASK = (1 << 12) | (1 << 13) | (1 << 14);
 
     private final DatabaseManager databaseManager;
     private final TokenStore tokenStore;
+    private final List<String> serviceKeys;
 
-    public AuthService(DatabaseManager databaseManager, TokenStore tokenStore) {
+    /** @param serviceKeys the setting STAFF_API_KEYS, see {@link #isServiceKey} */
+    public AuthService(DatabaseManager databaseManager, TokenStore tokenStore, String serviceKeys) {
         this.databaseManager = databaseManager;
         this.tokenStore = tokenStore;
+        this.serviceKeys = Arrays.stream(serviceKeys.split(",")).map(String::trim).filter(k -> k.length() >= 24).toList();
+    }
+
+    /** True when the bearer token is one of the configured service keys (the website acting for a staff member). */
+    public boolean isServiceKey(String token) {
+        byte[] given = token.getBytes(StandardCharsets.UTF_8);
+        boolean match = false;
+
+        for (String key : serviceKeys) {
+            // every key is compared, in constant time, so the answer does not depend on which one matched
+            match |= MessageDigest.isEqual(given, key.getBytes(StandardCharsets.UTF_8));
+        }
+
+        return match;
+    }
+
+    private static String bearerToken(Context ctx) {
+        String header = ctx.header("Authorization");
+        return header != null && header.regionMatches(true, 0, "Bearer ", 0, 7) ? header.substring(7).trim() : null;
+    }
+
+    /**
+     * The player behind a request, or null. With a service key that is the player named in {@code X-Acting-User};
+     * without one the header means nothing.
+     */
+    public User caller(Context ctx) {
+        String token = bearerToken(ctx);
+        if (token == null) return null;
+        if (isServiceKey(token)) {
+            String id = ctx.header("X-Acting-User");
+            return id != null && id.matches("\\d{1,9}") ? databaseManager.users().findUserById(Integer.parseInt(id)) : null;
+        }
+        TokenStore.TokenData data = resolveToken(token);
+        return data == null ? null : databaseManager.users().findUserById(data.userId);
+    }
+
+    /**
+     * The account an address names by id or by name (with or without an @), or null. A restricted account is not public:
+     * only its owner and staff find it, everybody else gets the answer for an account that does not exist.
+     */
+    public User publicUser(Context ctx, String key) {
+        User user;
+        if (key.matches("\\d+")) {
+            user = key.length() > 9 ? null : databaseManager.users().findUserById(Integer.parseInt(key));
+        } else {
+            user = databaseManager.users().findUserByName(key.replaceFirst("^@", ""));
+        }
+        return user == null || !isRestricted(user) || maySeeRestricted(user, caller(ctx)) ? user : null;
+    }
+
+    public static boolean isRestricted(User user) {
+        return (user.privileges & UNRESTRICTED) == 0;
+    }
+
+    static boolean maySeeRestricted(User user, User viewer) {
+        return viewer != null && (viewer.id == user.id || (viewer.privileges & STAFF_MASK) != 0);
+    }
+
+    /** @return the player if they may write something in public; null (answer already sent) when not. */
+    public User requireSpeaker(Context ctx) {
+        User user = caller(ctx);
+        if (user == null) {
+            ctx.status(401).json(Map.of("error", "Unauthorized"));
+            return null;
+        }
+        String problem = speakerProblem(user);
+        if (problem != null) {
+            ctx.status(403).json(Map.of("error", problem));
+            return null;
+        }
+        return user;
+    }
+
+    /** Why this player may not write in public, or null when they may. */
+    static String speakerProblem(User user) {
+        if (isRestricted(user)) return "Your account is restricted";
+        if ((user.privileges & VERIFIED) == 0) return "Log in to the game once to verify your account";
+        if (user.silenceEnd > System.currentTimeMillis() / 1000) return "You are silenced";
+        return null;
+    }
+
+    /** @return the staff user, or a stand-in for a service key; null (answer already sent) when not allowed. */
+    public User requireStaff(Context ctx) {
+        String token = bearerToken(ctx);
+        if (token != null && isServiceKey(token)) {
+            User service = new User();
+            service.name = "service";
+            service.privileges = STAFF_MASK;
+            return service;
+        }
+        User user = caller(ctx);
+        if (user == null) {
+            ctx.status(401).json(Map.of("error", "Unauthorized"));
+            return null;
+        }
+        if ((user.privileges & STAFF_MASK) == 0) {
+            ctx.status(403).json(Map.of("error", "Staff only"));
+            return null;
+        }
+        return user;
     }
 
     /** The account is already online in the stable client, which got in first. */

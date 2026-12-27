@@ -22,4 +22,8 @@ public class User {
     public String profileColor;
     /** Colour of the profile's panels as #rrggbb. */
     public String profileColorSecondary;
+    public Team team;
+
+    /** The clan of a player; the game calls it a team. */
+    public record Team(int id, String name, String tag) {}
 }

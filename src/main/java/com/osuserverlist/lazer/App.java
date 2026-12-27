@@ -4,6 +4,7 @@ import com.osuserverlist.lazer.auth.AuthService;
 import com.osuserverlist.lazer.auth.TokenStore;
 import com.osuserverlist.lazer.config.ServerConfig;
 import com.osuserverlist.lazer.database.DatabaseManager;
+import com.osuserverlist.lazer.database.SettingsRepository;
 import com.osuserverlist.lazer.handlers.auth.*;
 import com.osuserverlist.lazer.handlers.users.*;
 import com.osuserverlist.lazer.handlers.scores.*;
@@ -16,17 +17,35 @@ import com.osuserverlist.lazer.online.OnlineManager;
 import com.osuserverlist.lazer.plugin.PluginHost;
 import io.github.cdimascio.dotenv.Dotenv;
 import io.javalin.Javalin;
+import io.javalin.plugin.bundled.CorsPluginConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 public class App {
+    /** Which websites a browser lets call this API: CORS_ORIGINS=a,b, else our own. */
+    static void allowOrigins(CorsPluginConfig.CorsRule rule, String custom, String level, String domain) {
+        List<String> origins = Arrays.stream(custom.split(",")).map(String::trim).filter(o -> !o.isEmpty()).toList();
+        if (!origins.isEmpty()) {
+            origins.forEach(rule::allowHost);
+        } else if ("DEV".equalsIgnoreCase(level) || domain.startsWith("localhost") || domain.startsWith("127.0.0.1")) {
+            // Javalin has no wildcard for ports. No cookies are involved: whoever calls has to bring a token.
+            rule.anyHost();
+        } else {
+            rule.allowHost("https://" + domain, "https://*." + domain);
+        }
+    }
+
     private static final Logger logger = LoggerFactory.getLogger(App.class);
 
     public static void main(String[] args) {
@@ -46,13 +65,22 @@ public class App {
         DatabaseManager databaseManager = new DatabaseManager(plugins);
         databaseManager.init(config);
 
+        // Changed in the website's staff panel at any time, so read again while running.
+        SettingsRepository settings = new SettingsRepository(databaseManager);
+        config.customization = settings.load(config.customization);
+        config.settleClientMode();
+        plugins.setStrictClient(config.strictClient);
+        ScheduledExecutorService settingsReader = Executors.newSingleThreadScheduledExecutor(
+                Thread.ofPlatform().name("settings").daemon().factory());
+        settingsReader.scheduleWithFixedDelay(() -> config.customization = settings.load(config.customization), 30, 30, TimeUnit.SECONDS);
+
         TokenStore tokenStore = new TokenStore();
         tokenStore.init(config);
         databaseManager.setJedisPool(tokenStore.getJedisPool());
 
         OnlineManager onlineManager = new OnlineManager(tokenStore, databaseManager);
 
-        AuthService authService = new AuthService(databaseManager, tokenStore);
+        AuthService authService = new AuthService(databaseManager, tokenStore, config.staffApiKeys);
 
         // Before Javalin is created: it only takes routes while it is being created.
         plugins.start(Path.of(dotenv.get("PLUGINS_DIR", "plugins")), dotenv::get, Map.of(
@@ -63,12 +91,12 @@ public class App {
 
         OAuthHandler oauthHandler = new OAuthHandler(authService, plugins);
         MeHandler meHandler = new MeHandler(authService, databaseManager, config);
-        UserHandler userHandler = new UserHandler(databaseManager, onlineManager, config);
-        UserScoresHandler userScoresHandler = new UserScoresHandler(databaseManager, config);
+        UserHandler userHandler = new UserHandler(authService, databaseManager, onlineManager, config);
+        UserScoresHandler userScoresHandler = new UserScoresHandler(authService, databaseManager, config);
         RelationshipsHandler relationshipsHandler = new RelationshipsHandler(authService, databaseManager, onlineManager, config);
         com.osuserverlist.lazer.signalr.NotificationHub notificationHub = new com.osuserverlist.lazer.signalr.NotificationHub(authService, databaseManager, onlineManager);
         NotificationsHandler notificationsHandler = new NotificationsHandler(config);
-        MiscHandler miscHandler = new MiscHandler();
+        MiscHandler miscHandler = new MiscHandler(config);
         com.osuserverlist.lazer.signalr.SpectatorHub spectatorHub = new com.osuserverlist.lazer.signalr.SpectatorHub(authService, databaseManager, onlineManager);
         ChatHandler chatHandler = new ChatHandler(authService, databaseManager, onlineManager, config, notificationHub);
         SoloScoreHandler soloScoreHandler = new SoloScoreHandler(authService, databaseManager, config, spectatorHub);
@@ -78,11 +106,11 @@ public class App {
         ScoreHandler scoreHandler = new ScoreHandler(authService, databaseManager, config);
         BeatmapHandler beatmapHandler = new BeatmapHandler(databaseManager, config);
         BeatmapPackHandler beatmapPackHandler = new BeatmapPackHandler(authService, databaseManager, beatmapHandler);
-        UserExtrasHandler userExtrasHandler = new UserExtrasHandler(databaseManager, beatmapHandler, beatmapSocialHandler, config);
+        UserExtrasHandler userExtrasHandler = new UserExtrasHandler(authService, databaseManager, beatmapHandler, beatmapSocialHandler, config);
         RankingsHandler rankingsHandler = new RankingsHandler(databaseManager, config);
         SearchHandler searchHandler = new SearchHandler(databaseManager, onlineManager, config);
         com.osuserverlist.lazer.multiplayer.MultiplayerManager multiplayerManager = new com.osuserverlist.lazer.multiplayer.MultiplayerManager(databaseManager);
-        com.osuserverlist.lazer.multiplayer.DailyChallengeService dailyChallengeService = new com.osuserverlist.lazer.multiplayer.DailyChallengeService(databaseManager, multiplayerManager, authService, config);
+        com.osuserverlist.lazer.multiplayer.DailyChallengeService dailyChallengeService = new com.osuserverlist.lazer.multiplayer.DailyChallengeService(databaseManager, multiplayerManager, authService, beatmapHandler, config);
         RoomHandler roomHandler = new RoomHandler(authService, databaseManager, multiplayerManager, onlineManager, config, spectatorHub);
         com.osuserverlist.lazer.signalr.MetadataHub metadataHub = new com.osuserverlist.lazer.signalr.MetadataHub(authService, databaseManager, onlineManager);
         com.osuserverlist.lazer.signalr.MultiplayerHub multiplayerHub = new com.osuserverlist.lazer.signalr.MultiplayerHub(authService, databaseManager, multiplayerManager, onlineManager);
@@ -91,21 +119,7 @@ public class App {
             javalinConfig.jetty.threadPool = new org.eclipse.jetty.util.thread.QueuedThreadPool(250, 10, 60000);
             javalinConfig.bundledPlugins.enableCors(cors -> {
                 // Browsers may only call the API from our own site (override with CORS_ORIGINS=a,b).
-                cors.addRule(rule -> {
-                    String custom = dotenv.get("CORS_ORIGINS", "").trim();
-                    if (!custom.isEmpty()) {
-                        for (String origin : custom.split(",")) {
-                            if (!origin.isBlank()) rule.allowHost(origin.trim());
-                        }
-                    } else if ("DEV".equalsIgnoreCase(config.level)
-                            || config.domain.startsWith("localhost")
-                            || config.domain.startsWith("127.0.0.1")) {
-                        rule.allowHost("https://" + config.domain, "https://*." + config.domain,
-                                "http://localhost", "http://localhost:*", "http://127.0.0.1", "http://127.0.0.1:*");
-                    } else {
-                        rule.allowHost("https://" + config.domain, "https://*." + config.domain);
-                    }
-                });
+                cors.addRule(rule -> allowOrigins(rule, dotenv.get("CORS_ORIGINS", ""), config.level, config.domain));
             });
             javalinConfig.requestLogger.http((ctx, ms) -> {
                 logger.info("{} {} -> {} ({} ms)", ctx.method(), ctx.path(), ctx.status(), ms);
@@ -126,11 +140,24 @@ public class App {
             javalinConfig.routes.get("/", ctx -> {
                 ctx.contentType("application/json");
                 ctx.json(Map.of(
-                        "server", config.serverName,
+                        "server", config.serverName(),
                         "status", "online",
                         "version", config.serverVersion,
                         "online_players", onlineManager.getCombinedOnlineCount()
                 ));
+            });
+
+            // For the staff panel of the website.
+            javalinConfig.routes.get("/api/v2/admin/system", ctx -> {
+                if (authService.requireStaff(ctx) == null) return;
+                Map<String, Object> stats = SystemStats.read();
+                stats.put("version", config.serverVersion);
+                stats.put("online_players", onlineManager.getCombinedOnlineCount());
+                stats.put("lazer_players", onlineManager.getLazerCount());
+                stats.put("rooms", multiplayerManager.getRooms(null, "open", null).size());
+                stats.put("client_mode", config.strictClient ? "strict" : "nonstrict");
+                ctx.header("Cache-Control", "private, no-store");
+                ctx.json(stats);
             });
 
             javalinConfig.routes.get("/api/v2", ctx -> {
@@ -182,6 +209,9 @@ public class App {
             javalinConfig.routes.get("/api/v2/rankings/{ruleset}/spotlights", rankingsHandler::handleGetRankings);
             javalinConfig.routes.get("/api/v2/spotlights", rankingsHandler::handleGetSpotlights);
 
+            javalinConfig.routes.get("/api/v2/teams/{team}", rankingsHandler::handleGetTeam);
+            javalinConfig.routes.get("/api/v2/teams/{team}/{ruleset}", rankingsHandler::handleGetTeam);
+
             // Beatmaps, Search & Downloads
             javalinConfig.routes.get("/api/v2/beatmapsets/search", beatmapHandler::handleSearchBeatmapsets);
             javalinConfig.routes.get("/api/v2/beatmapsets/{beatmapset_id}/download", beatmapHandler::handleDownloadBeatmapset);
@@ -210,6 +240,7 @@ public class App {
             javalinConfig.routes.put("/api/v2/beatmaps/packs", beatmapPackHandler::handlePut);
             javalinConfig.routes.get("/api/v2/beatmaps/packs/{tag}/download", beatmapPackHandler::handleDownload);
             javalinConfig.routes.get("/api/v2/beatmaps/packs/{tag}", beatmapPackHandler::handleGet);
+            javalinConfig.routes.delete("/api/v2/beatmaps/packs/{tag}", beatmapPackHandler::handleDelete);
             javalinConfig.routes.get("/api/v2/beatmaps/{beatmap_id}", beatmapHandler::handleGetBeatmap);
             javalinConfig.routes.post("/api/v2/beatmaps/{beatmap_id}/attributes", beatmapHandler::handleBeatmapAttributes);
             javalinConfig.routes.post("/api/v2/beatmapsets/{beatmapset_id}/favourites", beatmapSocialHandler::handleFavourite);
@@ -290,6 +321,8 @@ public class App {
             javalinConfig.routes.put("/api/v2/daily-challenge", dailyChallengeService::handleSet);
             javalinConfig.routes.delete("/api/v2/daily-challenge", dailyChallengeService::handleDelete);
             javalinConfig.routes.get("/api/v2/daily-challenge/schedule", dailyChallengeService::handleSchedule);
+            javalinConfig.routes.get("/api/v2/daily-challenge/days", dailyChallengeService::handleDays);
+            javalinConfig.routes.get("/api/v2/daily-challenge/{date}/scores", dailyChallengeService::handleDayScores);
 
             // Multiplayer Rooms (REST API)
             javalinConfig.routes.get("/api/v2/rooms", roomHandler::handleGetRooms);
@@ -364,10 +397,14 @@ public class App {
             javalinConfig.routes.get("/api/v2/news", contentHandler::handleNewsList);
             javalinConfig.routes.put("/api/v2/news", contentHandler::handleNewsPut);
             javalinConfig.routes.get("/api/v2/news/{news}", contentHandler::handleNewsGet);
+            javalinConfig.routes.delete("/api/v2/news/{news}", contentHandler::handleNewsDelete);
             javalinConfig.routes.get("/api/v2/changelog", contentHandler::handleChangelogList);
             javalinConfig.routes.put("/api/v2/changelog", contentHandler::handleChangelogPut);
             javalinConfig.routes.get("/api/v2/changelog/{stream}/{version}", contentHandler::handleChangelogBuild);
+            javalinConfig.routes.delete("/api/v2/changelog/{stream}/{version}", contentHandler::handleChangelogDelete);
             javalinConfig.routes.put("/api/v2/wiki", contentHandler::handleWikiPut);
+            javalinConfig.routes.delete("/api/v2/wiki", contentHandler::handleWikiDelete);
+            javalinConfig.routes.get("/api/v2/wiki/{locale}", contentHandler::handleWikiList);
             javalinConfig.routes.get("/api/v2/wiki/{locale}/<path>", contentHandler::handleWikiGet);
             javalinConfig.routes.get("/api/v2/seasonal-backgrounds", miscHandler);
             javalinConfig.routes.get("/api/v1/banner/{file}", miscHandler);

@@ -16,6 +16,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.IntFunction;
 import java.util.function.UnaryOperator;
 
 import org.pf4j.JarPluginManager;
@@ -33,6 +34,7 @@ import com.osuserverlist.lazer.plugin.api.LoginEvent;
 import com.osuserverlist.lazer.plugin.api.ScoreAttempt;
 import com.osuserverlist.lazer.plugin.api.ScoreCheck;
 import com.osuserverlist.lazer.plugin.api.ScoreSavedEvent;
+import com.osuserverlist.lazer.plugin.api.UserBadge;
 
 import io.javalin.config.JavalinConfig;
 import io.javalin.http.Handler;
@@ -62,6 +64,7 @@ public final class PluginHost {
         final List<Consumer<ScoreSavedEvent>> scoreSaved = new ArrayList<>();
         final List<ClientCheck> clientChecks = new ArrayList<>();
         final List<ScoreCheck> scoreChecks = new ArrayList<>();
+        final List<IntFunction<List<UserBadge>>> userBadges = new ArrayList<>();
 
         void addAll(Contributions other) {
             routes.addAll(other.routes);
@@ -70,13 +73,14 @@ public final class PluginHost {
             scoreSaved.addAll(other.scoreSaved);
             clientChecks.addAll(other.clientChecks);
             scoreChecks.addAll(other.scoreChecks);
+            userBadges.addAll(other.userBadges);
         }
     }
 
     // Filled by start(), before the server accepts connections, and only read afterwards.
     private final Contributions all = new Contributions();
     private final List<LazerExtension> running = new ArrayList<>();
-    private final boolean strictClient;
+    private boolean strictClient;
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(runnable -> {
         Thread thread = new Thread(runnable, "lazer-plugin-jobs");
         thread.setDaemon(true);
@@ -86,6 +90,11 @@ public final class PluginHost {
 
     /** @param strictClient whether logins need a plugin's approval, see {@link #clientProblem} */
     public PluginHost(boolean strictClient) {
+        this.strictClient = strictClient;
+    }
+
+    /** For the setting of the staff panel, which is only known once the database is there. Before {@link #start}. */
+    public void setStrictClient(boolean strictClient) {
         this.strictClient = strictClient;
     }
 
@@ -236,6 +245,16 @@ public final class PluginHost {
         return null;
     }
 
+    /** The badges the plugins give this player. */
+    public List<UserBadge> userBadges(int userId) {
+        List<UserBadge> badges = new ArrayList<>();
+        for (IntFunction<List<UserBadge>> provider : all.userBadges) {
+            // List.copyOf refuses null entries, so a broken list is skipped as a whole.
+            safely("userBadges", () -> badges.addAll(List.copyOf(provider.apply(userId))));
+        }
+        return badges;
+    }
+
     private static void safely(String what, Runnable action) {
         try {
             action.run();
@@ -329,6 +348,12 @@ public final class PluginHost {
         @Override
         public LazerPluginRegistry scoreCheck(ScoreCheck check) {
             own.scoreChecks.add(check);
+            return this;
+        }
+
+        @Override
+        public LazerPluginRegistry userBadges(IntFunction<List<UserBadge>> provider) {
+            own.userBadges.add(provider);
             return this;
         }
     }

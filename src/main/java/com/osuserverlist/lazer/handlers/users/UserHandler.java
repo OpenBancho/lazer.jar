@@ -2,6 +2,7 @@ package com.osuserverlist.lazer.handlers.users;
 
 import com.osuserverlist.lazer.database.UserRepository;
 
+import com.osuserverlist.lazer.auth.AuthService;
 import com.osuserverlist.lazer.config.ServerConfig;
 import com.osuserverlist.lazer.database.DatabaseManager;
 import com.osuserverlist.lazer.models.User;
@@ -17,11 +18,13 @@ import java.util.List;
 import java.util.Map;
 
 public class UserHandler implements Handler {
+    private final AuthService authService;
     private final DatabaseManager databaseManager;
     private final OnlineManager onlineManager;
     private final ServerConfig config;
 
-    public UserHandler(DatabaseManager databaseManager, OnlineManager onlineManager, ServerConfig config) {
+    public UserHandler(AuthService authService, DatabaseManager databaseManager, OnlineManager onlineManager, ServerConfig config) {
+        this.authService = authService;
         this.databaseManager = databaseManager;
         this.onlineManager = onlineManager;
         this.config = config;
@@ -35,15 +38,7 @@ public class UserHandler implements Handler {
             return;
         }
 
-        User user = null;
-        if (userIdParam.matches("^\\d+$")) {
-            try {
-                user = databaseManager.users().findUserById(Integer.parseInt(userIdParam));
-            } catch (NumberFormatException ignored) {}
-        } else {
-            user = databaseManager.users().findUserByName(userIdParam.replaceFirst("^@", ""));
-        }
-
+        User user = authService.publicUser(ctx, userIdParam);
         if (user == null) {
             ctx.status(404).json(Map.of("error", "user_not_found"));
             return;
@@ -96,7 +91,7 @@ public class UserHandler implements Handler {
             count++;
             try {
                 int id = Integer.parseInt(idStr.trim());
-                User user = databaseManager.users().findUserById(id);
+                User user = authService.publicUser(ctx, String.valueOf(id));
                 if (user != null) {
                     int userMode = (mode >= 0) ? mode : user.preferredMode;
                     UserStatistics stats = databaseManager.users().findUserStats(user.id, userMode);

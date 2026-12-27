@@ -3,10 +3,8 @@ package com.osuserverlist.lazer.handlers.beatmaps;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.osuserverlist.lazer.auth.AuthService;
-import com.osuserverlist.lazer.auth.TokenStore;
 import com.osuserverlist.lazer.database.DatabaseManager;
 import com.osuserverlist.lazer.models.BeatmapRecord;
-import com.osuserverlist.lazer.models.User;
 import io.javalin.http.Context;
 import org.jetbrains.annotations.NotNull;
 import org.slf4j.Logger;
@@ -18,13 +16,12 @@ import java.util.*;
 
 /**
  * Beatmap packs: GET /beatmaps/packs[?type=], GET /beatmaps/packs/{tag}, GET /beatmaps/packs/{tag}/download
- * and the staff-only PUT /beatmaps/packs to create or replace a pack.
+ * and, for staff, PUT /beatmaps/packs to create or replace a pack and DELETE /beatmaps/packs/{tag}.
  * Categories follow osu-web: standard, featured_artist, tournament, loved, chart, theme, artist.
  */
 public class BeatmapPackHandler {
     private static final Logger logger = LoggerFactory.getLogger(BeatmapPackHandler.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
-    private static final int STAFF_MASK = (1 << 12) | (1 << 13) | (1 << 14);
     private static final Set<String> TYPES = Set.of("standard", "featured_artist", "tournament", "loved", "chart", "theme", "artist");
 
     private final AuthService authService;
@@ -63,18 +60,23 @@ public class BeatmapPackHandler {
         m.put("ruleset_id", rs.getObject("ruleset_id"));
         m.put("tag", rs.getString("tag"));
         m.put("url", rs.getString("url"));
+        m.put("type", rs.getString("type"));
         return m;
     }
 
     /** GET /beatmaps/packs */
     public void handleList(@NotNull Context ctx) {
         String type = ctx.queryParam("type");
-        String sql = "SELECT * FROM beatmap_packs" + (type != null && TYPES.contains(type) ? " WHERE type = ?" : "") + " ORDER BY created_at DESC, tag DESC LIMIT 100";
+        String sql = "SELECT p.*, (SELECT COUNT(*) FROM beatmap_pack_sets s WHERE s.tag = p.tag) AS set_count FROM beatmap_packs p" + (type != null && TYPES.contains(type) ? " WHERE p.type = ?" : "") + " ORDER BY created_at DESC, tag DESC LIMIT 100";
         List<Map<String, Object>> packs = new ArrayList<>();
         try (Connection conn = db.getConnection(); PreparedStatement st = conn.prepareStatement(sql)) {
-            if (sql.contains("WHERE")) st.setString(1, type);
+            if (sql.contains("p.type")) st.setString(1, type);
             try (ResultSet rs = st.executeQuery()) {
-                while (rs.next()) packs.add(packRow(rs));
+                while (rs.next()) {
+                    Map<String, Object> pack = packRow(rs);
+                    pack.put("beatmapset_count", rs.getInt("set_count"));
+                    packs.add(pack);
+                }
             }
         } catch (SQLException e) {
             logger.error("Pack list failed: {}", e.getMessage());
@@ -118,6 +120,8 @@ public class BeatmapPackHandler {
             if (!maps.isEmpty()) sets.add(beatmapHandler.formatBeatmapset(setId, maps));
         }
         pack.put("beatmapsets", sets);
+        // Every set of the pack, also those this server has no map of: an editor must not lose them.
+        pack.put("beatmapset_ids", setIds);
         ctx.json(pack);
     }
 
@@ -144,18 +148,7 @@ public class BeatmapPackHandler {
      * "ruleset_id":0,"no_diff_reduction":false,"beatmapset_ids":[1,2,3]}
      */
     public void handlePut(@NotNull Context ctx) {
-        String header = ctx.header("Authorization");
-        TokenStore.TokenData data = header != null && header.regionMatches(true, 0, "Bearer ", 0, 7)
-                ? authService.resolveToken(header.substring(7).trim()) : null;
-        User user = data == null ? null : db.users().findUserById(data.userId);
-        if (user == null) {
-            ctx.status(401).json(Map.of("error", "Unauthorized"));
-            return;
-        }
-        if ((user.privileges & STAFF_MASK) == 0) {
-            ctx.status(403).json(Map.of("error", "Staff only"));
-            return;
-        }
+        if (authService.requireStaff(ctx) == null) return;
         JsonNode b;
         try {
             b = MAPPER.readTree(ctx.body());
@@ -166,8 +159,14 @@ public class BeatmapPackHandler {
         String tag = b.path("tag").asText("");
         String name = b.path("name").asText("");
         String type = b.path("type").asText("standard");
-        if (tag.isBlank() || name.isBlank() || !TYPES.contains(type)) {
-            ctx.status(422).json(Map.of("error", "tag, name and a valid type are required"));
+        String author = b.path("author").asText("");
+        String url = b.path("url").asText("");
+        if (!tag.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,63}") || name.isBlank() || !TYPES.contains(type)) {
+            ctx.status(422).json(Map.of("error", "tag (letters, digits, . _ -), name and a valid type are required"));
+            return;
+        }
+        if (name.length() > 255 || author.length() > 64 || url.length() > 512) {
+            ctx.status(422).json(Map.of("error", "name, author or url is too long"));
             return;
         }
         try (Connection conn = db.getConnection()) {
@@ -178,8 +177,8 @@ public class BeatmapPackHandler {
                             + "ruleset_id = VALUES(ruleset_id), no_diff_reduction = VALUES(no_diff_reduction)")) {
                 st.setString(1, tag);
                 st.setString(2, name);
-                st.setString(3, b.path("author").asText(""));
-                st.setString(4, b.path("url").asText(""));
+                st.setString(3, author);
+                st.setString(4, url);
                 st.setString(5, type);
                 if (b.hasNonNull("ruleset_id")) st.setInt(6, b.get("ruleset_id").asInt()); else st.setNull(6, Types.TINYINT);
                 st.setBoolean(7, b.path("no_diff_reduction").asBoolean(false));
@@ -202,6 +201,23 @@ public class BeatmapPackHandler {
             ctx.json(Map.of("tag", tag));
         } catch (SQLException e) {
             logger.error("Pack save failed: {}", e.getMessage());
+            ctx.status(500).json(Map.of("error", "Database error"));
+        }
+    }
+
+    /** DELETE /beatmaps/packs/{tag} (staff) */
+    public void handleDelete(@NotNull Context ctx) {
+        if (authService.requireStaff(ctx) == null) return;
+        try (Connection conn = db.getConnection();
+             PreparedStatement st = conn.prepareStatement("DELETE p, s FROM beatmap_packs p LEFT JOIN beatmap_pack_sets s ON s.tag = p.tag WHERE p.tag = ?")) {
+            st.setString(1, ctx.pathParam("tag"));
+            if (st.executeUpdate() == 0) {
+                ctx.status(404).json(Map.of("error", "Pack not found"));
+                return;
+            }
+            ctx.json(Map.of("tag", ctx.pathParam("tag")));
+        } catch (SQLException e) {
+            logger.error("Pack delete failed: {}", e.getMessage());
             ctx.status(500).json(Map.of("error", "Database error"));
         }
     }

@@ -12,6 +12,8 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.jar.Attributes;
 import java.util.jar.JarEntry;
@@ -27,6 +29,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.osuserverlist.lazer.plugin.PluginHost;
 import com.osuserverlist.lazer.plugin.api.ScoreAttempt;
+import com.osuserverlist.lazer.plugin.api.UserBadge;
 
 import io.javalin.Javalin;
 
@@ -105,6 +108,17 @@ class PluginHostTest {
         start();
         assertDoesNotThrow(() -> host.scoreSaved(null));
         assertNull(host.scoreProblem(score(1f)));
+        host.stop();
+    }
+
+    @Test
+    void aBrokenBadgeProviderIsSkipped() throws Exception {
+        lazerPlugin("badges", "1.0.0", "1", "r.userBadges(id -> { throw new IllegalStateException(); });"
+                + "r.userBadges(id -> null);"
+                + "r.userBadges(id -> java.util.List.of(new com.osuserverlist.lazer.plugin.api.UserBadge("
+                + "java.time.Instant.EPOCH, \"badge of \" + id, \"/x.png\", null)));");
+        start();
+        assertEquals(List.of(new UserBadge(Instant.EPOCH, "badge of 7", "/x.png", null)), host.userBadges(7));
         host.stop();
     }
 

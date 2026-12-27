@@ -70,7 +70,7 @@ public class BeatmapHandler {
         }
 
         String mirrorQueryString = String.join("&", mirrorParams);
-        String mirrorUrl = config.directSearchV2 + (!mirrorQueryString.isBlank() ? "?" + mirrorQueryString : "");
+        String mirrorUrl = config.beatmapSearch() + (!mirrorQueryString.isBlank() ? "?" + mirrorQueryString : "");
 
         try {
             HttpRequest req = HttpRequest.newBuilder()
@@ -153,7 +153,7 @@ public class BeatmapHandler {
         }
 
         boolean noVideo = "1".equals(ctx.queryParam("noVideo")) || "true".equalsIgnoreCase(ctx.queryParam("noVideo"));
-        String dlUrl = config.directDownload + "/" + setId + (noVideo ? "?noVideo=1" : "");
+        String dlUrl = config.beatmapDownload() + "/" + setId + (noVideo ? "?noVideo=1" : "");
 
         ctx.redirect(dlUrl);
     }
@@ -167,7 +167,7 @@ public class BeatmapHandler {
             return;
         }
 
-        String dlUrl = config.directDownload + "/" + setId + (noVideo ? "?noVideo=1" : "");
+        String dlUrl = config.beatmapDownload() + "/" + setId + (noVideo ? "?noVideo=1" : "");
         ctx.redirect(dlUrl);
     }
 

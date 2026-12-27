@@ -125,6 +125,12 @@ public class OnlineManager {
         return false;
     }
 
+    /** Players of this server alone. */
+    public long getLazerCount() {
+        long cutoff = System.currentTimeMillis() - 120_000;
+        return localLazerUsers.values().stream().filter(seen -> seen >= cutoff).count();
+    }
+
     public int getCombinedOnlineCount() {
         return getCombinedOnlineUserIds().size();
     }

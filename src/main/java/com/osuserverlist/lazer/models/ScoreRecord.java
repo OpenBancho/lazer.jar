@@ -24,6 +24,7 @@ public class ScoreRecord {
     public int userId;
     public String username = "";
     public String country = "XX";
+    public User.Team team;
 
     // Beatmap fields
     public int mapId;

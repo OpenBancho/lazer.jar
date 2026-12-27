@@ -35,14 +35,104 @@ public class RankingRepository {
         public long performance;
     }
 
+    public record TeamRankingRecord(User.Team team, int position, int members, long performance, long rankedScore, long playCount) {}
+
+    /** clanPriv: 1 member, 2 officer, 3 owner. */
+    public record TeamMember(User user, int clanPriv, int pp) {}
+
+    /**
+     * Every clan with a public member, also one without plays. Restricted members are left out of the sums, and the order
+     * is that of bancho.jar's get_clan_leaderboard.
+     */
+    private static final String TEAM_SELECT = """
+            SELECT * FROM (
+                SELECT c.id AS clan_id, c.name AS clan_name, c.tag AS clan_tag, COUNT(*) AS members,
+                       COALESCE(SUM(s.pp), 0) AS performance, COALESCE(SUM(s.rscore), 0) AS ranked_score,
+                       COALESCE(SUM(s.plays), 0) AS play_count,
+                       ROW_NUMBER() OVER (ORDER BY COALESCE(SUM(s.pp), 0) DESC, c.id) AS position
+                FROM clans c
+                JOIN users u ON u.clan_id = c.id AND (u.priv & 3) = 3
+                LEFT JOIN stats s ON s.id = u.id AND s.mode = ?
+                GROUP BY c.id, c.name, c.tag
+            ) t
+            """;
+
+    private static TeamRankingRecord mapTeamRanking(ResultSet rs) throws SQLException {
+        return new TeamRankingRecord(UserRepository.mapTeam(rs), rs.getInt("position"), rs.getInt("members"),
+                rs.getLong("performance"), rs.getLong("ranked_score"), rs.getLong("play_count"));
+    }
+
+    public List<TeamRankingRecord> findTeamRankings(int mode, int page, int pageSize) {
+        List<TeamRankingRecord> list = new ArrayList<>();
+        try (Connection conn = db.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(TEAM_SELECT + " ORDER BY position LIMIT ? OFFSET ?")) {
+            stmt.setInt(1, mode);
+            stmt.setInt(2, pageSize);
+            stmt.setLong(3, (page - 1L) * pageSize);
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) list.add(mapTeamRanking(rs));
+            }
+        } catch (SQLException e) {
+            logger.error("Error finding team rankings for mode {}: {}", mode, e.getMessage());
+        }
+        return list;
+    }
+
+    public int countTeamRankings() {
+        try (Connection conn = db.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(
+                     "SELECT COUNT(DISTINCT c.id) FROM clans c JOIN users u ON u.clan_id = c.id AND (u.priv & 3) = 3");
+             ResultSet rs = stmt.executeQuery()) {
+            return rs.next() ? rs.getInt(1) : 0;
+        } catch (SQLException e) {
+            logger.error("Error counting team rankings: {}", e.getMessage());
+            return 0;
+        }
+    }
+
+    /** One clan with its sums and its place in the ranking, or null. */
+    public TeamRankingRecord findTeam(int teamId, int mode) {
+        try (Connection conn = db.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(TEAM_SELECT + " WHERE clan_id = ?")) {
+            stmt.setInt(1, mode);
+            stmt.setInt(2, teamId);
+            try (ResultSet rs = stmt.executeQuery()) {
+                return rs.next() ? mapTeamRanking(rs) : null;
+            }
+        } catch (SQLException e) {
+            logger.error("Error finding team {}: {}", teamId, e.getMessage());
+            return null;
+        }
+    }
+
+    /** The public members of a clan: owner, officers, members, each group by pp. */
+    public List<TeamMember> findTeamMembers(int teamId, int mode) {
+        List<TeamMember> list = new ArrayList<>();
+        String sql = "SELECT t.*, COALESCE(s.pp, 0) AS pp FROM (" + UserRepository.USER_SELECT
+                + " WHERE u.clan_id = ? AND (u.priv & 3) = 3) t LEFT JOIN stats s ON s.id = t.id AND s.mode = ? "
+                + "ORDER BY t.clan_priv DESC, pp DESC, t.id";
+        try (Connection conn = db.getConnection(); PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setInt(1, teamId);
+            stmt.setInt(2, mode);
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) list.add(new TeamMember(db.users().mapUser(rs), rs.getInt("clan_priv"), rs.getInt("pp")));
+            }
+        } catch (SQLException e) {
+            logger.error("Error finding the members of team {}: {}", teamId, e.getMessage());
+        }
+        return list;
+    }
+
     public List<RankingUserRecord> findRankings(int mode, String type, String country, int page, int pageSize) {
         StringBuilder sql = new StringBuilder("""
                 SELECT u.id AS user_id, u.name AS user_name, u.safe_name, u.country AS user_country,
                        u.donor_end, u.creation_time, u.latest_activity, u.custom_banner, u.priv,
+                       u.clan_id, c.name AS clan_name, c.tag AS clan_tag,
                        s.tscore, s.rscore, s.pp, s.plays, s.playtime, s.acc, s.max_combo, s.total_hits,
                        s.xh_count, s.x_count, s.sh_count, s.s_count, s.a_count
                 FROM stats s
                 JOIN users u ON u.id = s.id
+                LEFT JOIN clans c ON c.id = u.clan_id
                 WHERE s.mode = ? AND (u.priv & 1) = 1 AND (s.plays > 0 OR s.pp > 0 OR s.tscore > 0)
                 """);
 
@@ -89,6 +179,7 @@ public class RankingRepository {
                     u.latestActivity = rs.getInt("latest_activity");
                     u.customBanner = rs.getString("custom_banner");
                     u.privileges = rs.getInt("priv");
+                    u.team = UserRepository.mapTeam(rs);
 
                     UserStatistics st = new UserStatistics();
                     st.id = u.id;

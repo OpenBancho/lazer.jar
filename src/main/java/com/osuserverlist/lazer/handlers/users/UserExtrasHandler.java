@@ -3,6 +3,7 @@ package com.osuserverlist.lazer.handlers.users;
 import com.osuserverlist.lazer.handlers.beatmaps.BeatmapHandler;
 import com.osuserverlist.lazer.handlers.beatmaps.BeatmapSocialHandler;
 
+import com.osuserverlist.lazer.auth.AuthService;
 import com.osuserverlist.lazer.config.ServerConfig;
 import com.osuserverlist.lazer.database.DatabaseManager;
 import com.osuserverlist.lazer.models.BeatmapRecord;
@@ -27,12 +28,14 @@ import java.util.*;
 public class UserExtrasHandler {
     private static final Logger logger = LoggerFactory.getLogger(UserExtrasHandler.class);
 
+    private final AuthService authService;
     private final DatabaseManager db;
     private final BeatmapHandler beatmapHandler;
     private final BeatmapSocialHandler social;
     private final ServerConfig config;
 
-    public UserExtrasHandler(DatabaseManager db, BeatmapHandler beatmapHandler, BeatmapSocialHandler social, ServerConfig config) {
+    public UserExtrasHandler(AuthService authService, DatabaseManager db, BeatmapHandler beatmapHandler, BeatmapSocialHandler social, ServerConfig config) {
+        this.authService = authService;
         this.db = db;
         this.beatmapHandler = beatmapHandler;
         this.social = social;
@@ -40,8 +43,7 @@ public class UserExtrasHandler {
     }
 
     private User resolveUser(Context ctx) {
-        String key = ctx.pathParam("user_id");
-        User user = key.matches("^\\d+$") ? db.users().findUserById(Integer.parseInt(key)) : db.users().findUserByName(key.replaceFirst("^@", ""));
+        User user = authService.publicUser(ctx, ctx.pathParam("user_id"));
         if (user == null) ctx.status(404).json(Map.of("error", "user_not_found"));
         return user;
     }
@@ -181,7 +183,7 @@ public class UserExtrasHandler {
         int offset = intQuery(ctx, "offset", 0, 10000);
         String sql = """
                 SELECT s.id, s.grade, s.mode, s.play_time, m.id AS map_id, m.artist, m.title, m.version,
-                       (SELECT COUNT(*) + 1 FROM scores o WHERE o.map_md5 = s.map_md5 AND o.mode = s.mode
+                       (SELECT COUNT(*) + 1 FROM scores o JOIN users ou ON ou.id = o.userid AND (ou.priv & 1) = 1 WHERE o.map_md5 = s.map_md5 AND o.mode = s.mode
                           AND o.status = 2 AND o.grade != 'F' AND (o.pp > s.pp OR (o.pp = s.pp AND o.score > s.score))) AS board_rank
                 FROM scores s JOIN maps m ON m.md5 = s.map_md5
                 WHERE s.userid = ? AND s.status = 2 AND s.grade IN ('S','SH','X','XH')

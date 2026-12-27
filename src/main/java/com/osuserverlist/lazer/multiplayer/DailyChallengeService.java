@@ -3,8 +3,11 @@ package com.osuserverlist.lazer.multiplayer;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.osuserverlist.lazer.auth.AuthService;
-import com.osuserverlist.lazer.auth.TokenStore;
+import com.osuserverlist.lazer.config.ServerConfig;
 import com.osuserverlist.lazer.database.DatabaseManager;
+import com.osuserverlist.lazer.handlers.beatmaps.BeatmapHandler;
+import com.osuserverlist.lazer.handlers.users.UserResponseBuilder;
+import com.osuserverlist.lazer.models.BeatmapRecord;
 import com.osuserverlist.lazer.models.MultiplayerRoomData.Room;
 import com.osuserverlist.lazer.models.User;
 import io.javalin.http.Context;
@@ -35,12 +38,12 @@ import java.util.concurrent.TimeUnit;
 public class DailyChallengeService {
     private static final Logger logger = LoggerFactory.getLogger(DailyChallengeService.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
-    private static final int STAFF_MASK = (1 << 12) | (1 << 13) | (1 << 14);
 
     private final DatabaseManager db;
-    private final List<String> staffKeys;
     private final MultiplayerManager multiplayerManager;
     private final AuthService authService;
+    private final BeatmapHandler beatmapHandler;
+    private final ServerConfig config;
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "daily-challenge");
         t.setDaemon(true);
@@ -57,9 +60,9 @@ public class DailyChallengeService {
     private volatile long roomId = -1;
 
     public DailyChallengeService(DatabaseManager db, MultiplayerManager multiplayerManager, AuthService authService,
-                                 com.osuserverlist.lazer.config.ServerConfig config) {
-        this.staffKeys = java.util.Arrays.stream(config.staffApiKeys.split(","))
-                .map(String::trim).filter(k -> k.length() >= 24).toList();
+                                 BeatmapHandler beatmapHandler, ServerConfig config) {
+        this.beatmapHandler = beatmapHandler;
+        this.config = config;
         this.db = db;
         this.multiplayerManager = multiplayerManager;
         this.authService = authService;
@@ -246,44 +249,14 @@ public class DailyChallengeService {
         return room;
     }
 
-    /** True when the bearer token is one of the configured service keys (the website acting for a staff member). */
-    private boolean isServiceKey(String token) {
-        byte[] given = token.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        boolean match = false;
-
-        for (String key : staffKeys) {
-            // every key is compared, in constant time, so the answer does not depend on which one matched
-            match |= java.security.MessageDigest.isEqual(given, key.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        }
-
-        return match;
-    }
-
-    /** @return the staff user, or a stand-in for a service key; null (answer already sent) when not allowed. */
-    private User requireStaff(Context ctx) {
-        String header = ctx.header("Authorization");
-        if (header == null || !header.regionMatches(true, 0, "Bearer ", 0, 7)) {
-            ctx.status(401).json(Map.of("error", "Unauthorized"));
-            return null;
-        }
-        if (isServiceKey(header.substring(7).trim())) {
-            User service = new User();
-            service.id = 0;
-            service.name = "service";
-            service.privileges = STAFF_MASK;
-            return service;
-        }
-        TokenStore.TokenData data = authService.resolveToken(header.substring(7).trim());
-        User user = data == null ? null : db.users().findUserById(data.userId);
-        if (user == null) {
-            ctx.status(401).json(Map.of("error", "Unauthorized"));
-            return null;
-        }
-        if ((user.privileges & STAFF_MASK) == 0) {
-            ctx.status(403).json(Map.of("error", "Staff only"));
-            return null;
-        }
-        return user;
+    private static Map<String, Object> challengeOf(Entry entry) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("date", entry.day().toString());
+        out.put("beatmap_id", entry.beatmapId());
+        out.put("ruleset_id", entry.rulesetId());
+        out.put("required_mods", entry.required());
+        out.put("allowed_mods", entry.allowed());
+        return out;
     }
 
     /** GET /api/v2/daily-challenge -- today's challenge and its room. */
@@ -294,12 +267,7 @@ public class DailyChallengeService {
             ctx.status(404).json(Map.of("error", "No daily challenge today"));
             return;
         }
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("date", entry.day().toString());
-        out.put("beatmap_id", entry.beatmapId());
-        out.put("ruleset_id", entry.rulesetId());
-        out.put("required_mods", entry.required());
-        out.put("allowed_mods", entry.allowed());
+        Map<String, Object> out = challengeOf(entry);
         out.put("room_id", room != null ? room.roomId : null);
         out.put("ends_at", room != null && room.endsAt != null ? java.time.Instant.ofEpochMilli(room.endsAt).toString() : null);
         ctx.json(out);
@@ -311,7 +279,7 @@ public class DailyChallengeService {
      */
     @SuppressWarnings("unchecked")
     public void handleSet(@NotNull Context ctx) {
-        if (requireStaff(ctx) == null) return;
+        if (authService.requireStaff(ctx) == null) return;
         Map<String, Object> body;
         try {
             body = MAPPER.readValue(ctx.body(), Map.class);
@@ -369,7 +337,7 @@ public class DailyChallengeService {
 
     /** DELETE /api/v2/daily-challenge?date=YYYY-MM-DD (staff) */
     public void handleDelete(@NotNull Context ctx) {
-        if (requireStaff(ctx) == null) return;
+        if (authService.requireStaff(ctx) == null) return;
 
         LocalDate day;
         try {
@@ -395,7 +363,7 @@ public class DailyChallengeService {
 
     /** GET /api/v2/daily-challenge/schedule (staff) -- yesterday, today and everything scheduled after, with map details. */
     public void handleSchedule(@NotNull Context ctx) {
-        if (requireStaff(ctx) == null) return;
+        if (authService.requireStaff(ctx) == null) return;
 
         List<Map<String, Object>> out = new ArrayList<>();
 
@@ -446,5 +414,110 @@ public class DailyChallengeService {
         body.put("room_live", live != null && !live.isEnded());
         body.put("challenges", out);
         ctx.json(body);
+    }
+
+    /** The day in an address when it may be shown: today or earlier. A later one is as unknown as a broken one. */
+    static LocalDate publicDay(String value, LocalDate today) {
+        try {
+            LocalDate day = LocalDate.parse(value);
+            return day.isAfter(today) ? null : day;
+        } catch (java.time.format.DateTimeParseException e) {
+            return null;
+        }
+    }
+
+    private static int limitOf(Context ctx, int fallback) {
+        try {
+            return Math.clamp(Long.parseLong(ctx.queryParam("limit")), 1, 100);
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    /**
+     * Scores of a day that count: on the challenge's beatmap (it can be replaced during the day), not removed since, and by
+     * a player who is not restricted.
+     */
+    private static final String PUBLIC_SCORES = " daily_challenge_scores d JOIN scores s ON s.id = d.score_id AND s.status <> -1 "
+            + "JOIN users u ON u.id = d.user_id AND (u.priv & 3) = 3 ";
+
+    /** GET /api/v2/daily-challenge/days -- the challenges up to today, newest first. */
+    public void handleDays(@NotNull Context ctx) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        String sql = "SELECT c.day, c.beatmap_id, c.ruleset_id, (SELECT COUNT(DISTINCT d.user_id) FROM" + PUBLIC_SCORES
+                + "WHERE d.day = c.day AND d.beatmap_id = c.beatmap_id) AS players "
+                + "FROM daily_challenges c WHERE c.day <= ? ORDER BY c.day DESC LIMIT ?";
+        try (Connection conn = db.getConnection(); PreparedStatement st = conn.prepareStatement(sql)) {
+            st.setDate(1, Date.valueOf(LocalDate.now(ZoneOffset.UTC)));
+            st.setInt(2, limitOf(ctx, 30));
+            try (ResultSet rs = st.executeQuery()) {
+                while (rs.next()) {
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    row.put("date", rs.getDate("day").toLocalDate().toString());
+                    row.put("beatmap_id", rs.getInt("beatmap_id"));
+                    row.put("ruleset_id", rs.getInt("ruleset_id"));
+                    row.put("players", rs.getInt("players"));
+                    out.add(row);
+                }
+            }
+        } catch (SQLException e) {
+            logger.error("Could not read the past daily challenges: {}", e.getMessage());
+            ctx.status(500).json(Map.of("error", "Database error"));
+            return;
+        }
+        ctx.json(out);
+    }
+
+    /** GET /api/v2/daily-challenge/{date}/scores -- the best score of each player on that day. */
+    public void handleDayScores(@NotNull Context ctx) {
+        LocalDate day = publicDay(ctx.pathParam("date"), LocalDate.now(ZoneOffset.UTC));
+        Entry entry = day == null ? null : load(day);
+        if (entry == null) {
+            ctx.status(404).json(Map.of("error", "No daily challenge on that day"));
+            return;
+        }
+
+        List<Map<String, Object>> scores = new ArrayList<>();
+        List<Integer> userIds = new ArrayList<>();
+        String sql = "SELECT score_id, user_id, total_score, body FROM (SELECT d.*, ROW_NUMBER() OVER (PARTITION BY d.user_id "
+                + "ORDER BY d.total_score DESC, d.score_id) AS place FROM" + PUBLIC_SCORES + "WHERE d.day = ? AND d.beatmap_id = ?) t "
+                + "WHERE place = 1 ORDER BY total_score DESC, score_id LIMIT ?";
+        try (Connection conn = db.getConnection()) {
+            try (PreparedStatement st = conn.prepareStatement(sql)) {
+                st.setDate(1, Date.valueOf(day));
+                st.setInt(2, entry.beatmapId());
+                st.setInt(3, limitOf(ctx, 50));
+                try (ResultSet rs = st.executeQuery()) {
+                    while (rs.next()) {
+                        Map<?, ?> score = MAPPER.readValue(rs.getString("body"), Map.class);
+                        Map<String, Object> row = new LinkedHashMap<>();
+                        row.put("rank", scores.size() + 1);
+                        row.put("user", null);
+                        row.put("total_score", rs.getLong("total_score"));
+                        for (String key : List.of("accuracy", "max_combo", "pp", "mods")) row.put(key, score.get(key));
+                        row.put("score_id", rs.getLong("score_id"));
+                        row.put("passed", score.get("passed"));
+                        scores.add(row);
+                        userIds.add(rs.getInt("user_id"));
+                    }
+                }
+            }
+            Map<Integer, User> users = db.users().findUsersByIds(conn, userIds);
+            for (int i = 0; i < scores.size(); i++) {
+                scores.get(i).put("user", UserResponseBuilder.formatCompactUser(users.get(userIds.get(i)), config));
+            }
+        } catch (SQLException | com.fasterxml.jackson.core.JsonProcessingException e) {
+            logger.error("Could not read the daily challenge scores of {}: {}", day, e.getMessage());
+            ctx.status(500).json(Map.of("error", "Database error"));
+            return;
+        }
+
+        // After the connection is closed: a beatmap we do not have yet is fetched from the internet.
+        BeatmapRecord beatmap = db.beatmaps().findBeatmapById(entry.beatmapId());
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("challenge", challengeOf(entry));
+        out.put("beatmap", beatmap == null ? null : beatmapHandler.formatSingleBeatmap(beatmap));
+        out.put("scores", scores);
+        ctx.json(out);
     }
 }

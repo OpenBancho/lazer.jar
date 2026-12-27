@@ -11,12 +11,17 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 public class UserRepository {
     private static final Logger logger = LoggerFactory.getLogger(UserRepository.class);
+
+    /** Accounts as {@link #mapUser} reads them, with their clan. */
+    static final String USER_SELECT = "SELECT u.*, c.name AS clan_name, c.tag AS clan_tag FROM users u LEFT JOIN clans c ON c.id = u.clan_id";
 
     private final DatabaseManager db;
 
@@ -35,7 +40,7 @@ public class UserRepository {
         if (name == null || name.isBlank()) return null;
         String safeName = name.toLowerCase().replaceAll(" ", "_");
 
-        String sql = "SELECT * FROM users WHERE name = ? OR safe_name = ? LIMIT 1";
+        String sql = USER_SELECT + " WHERE u.name = ? OR u.safe_name = ? LIMIT 1";
         try (Connection conn = db.getConnection();
              PreparedStatement stmt = conn.prepareStatement(sql)) {
             stmt.setString(1, name);
@@ -54,7 +59,7 @@ public class UserRepository {
     public User findUserById(int id) {
         if (id <= 0) return null;
 
-        String sql = "SELECT * FROM users WHERE id = ? LIMIT 1";
+        String sql = USER_SELECT + " WHERE u.id = ? LIMIT 1";
         try (Connection conn = db.getConnection();
              PreparedStatement stmt = conn.prepareStatement(sql)) {
             stmt.setInt(1, id);
@@ -67,6 +72,24 @@ public class UserRepository {
             logger.error("Error finding user by id {}: {}", id, e.getMessage());
         }
         return null;
+    }
+
+    /** Several accounts with one query, by their id. */
+    public Map<Integer, User> findUsersByIds(Connection conn, Collection<Integer> ids) throws SQLException {
+        Map<Integer, User> users = new LinkedHashMap<>();
+        if (ids.isEmpty()) return users;
+        String in = String.join(",", Collections.nCopies(ids.size(), "?"));
+        try (PreparedStatement stmt = conn.prepareStatement(USER_SELECT + " WHERE u.id IN (" + in + ")")) {
+            int p = 1;
+            for (int id : ids) stmt.setInt(p++, id);
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    User user = mapUser(rs);
+                    users.put(user.id, user);
+                }
+            }
+        }
+        return users;
     }
 
     public void updateUserLatestActivity(int userId) {
@@ -275,12 +298,12 @@ public class UserRepository {
     }
 
     public List<User> searchUsers(String query, int limit, int offset) {
-        StringBuilder sql = new StringBuilder("SELECT * FROM users WHERE (priv & 1) = 1");
+        StringBuilder sql = new StringBuilder(USER_SELECT).append(" WHERE (u.priv & 1) = 1");
         boolean hasQuery = query != null && !query.isBlank();
         if (hasQuery) {
-            sql.append(" AND (name LIKE ? OR safe_name LIKE ?)");
+            sql.append(" AND (u.name LIKE ? OR u.safe_name LIKE ?)");
         }
-        sql.append(" ORDER BY latest_activity DESC, id ASC LIMIT ? OFFSET ?");
+        sql.append(" ORDER BY u.latest_activity DESC, u.id ASC LIMIT ? OFFSET ?");
 
         List<User> list = new ArrayList<>();
         try (Connection conn = db.getConnection();
@@ -338,6 +361,12 @@ public class UserRepository {
         return 0;
     }
 
+    /** The clan from the columns clan_id, clan_name and clan_tag, or null. */
+    static User.Team mapTeam(ResultSet rs) throws SQLException {
+        String name = rs.getString("clan_name");
+        return name == null ? null : new User.Team(rs.getInt("clan_id"), name, rs.getString("clan_tag"));
+    }
+
     User mapUser(ResultSet rs) throws SQLException {
         User user = new User();
         user.id = rs.getInt("id");
@@ -352,6 +381,7 @@ public class UserRepository {
         user.creationTime = rs.getInt("creation_time");
         user.latestActivity = rs.getInt("latest_activity");
         user.preferredMode = rs.getInt("preferred_mode");
+        user.team = mapTeam(rs);
         try {
             user.customBadgeName = rs.getString("custom_badge_name");
             user.customBadgeIcon = rs.getString("custom_badge_icon");

@@ -12,6 +12,7 @@ import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 
 public class UserResponseBuilder {
@@ -34,13 +35,10 @@ public class UserResponseBuilder {
 
         root.put("id", user.id);
         root.put("username", user.name);
-        String countryCode = (user.country != null && !user.country.isBlank()) ? user.country.toUpperCase() : "XX";
-        root.put("country_code", countryCode);
-
-        Map<String, Object> country = new LinkedHashMap<>();
-        country.put("code", countryCode);
-        country.put("name", countryCode);
+        Map<String, Object> country = countryOf(user.country);
+        root.put("country_code", country.get("code"));
         root.put("country", country);
+        root.put("team", teamOf(user.team));
 
         String avatarUrl = getAvatarUrl(user.id, config);
         root.put("avatar_url", avatarUrl);
@@ -171,17 +169,7 @@ public class UserResponseBuilder {
         // Custom badges & Staff group
         java.util.List<Map<String, Object>> badges = new java.util.ArrayList<>();
         if (user.customBadgeName != null && !user.customBadgeName.isBlank()) {
-            Map<String, Object> badge = new LinkedHashMap<>();
-            badge.put("description", user.customBadgeName);
-            String iconUrl = user.customBadgeIcon != null ? user.customBadgeIcon.trim() : "";
-            if (!iconUrl.startsWith("http://") && !iconUrl.startsWith("https://") && !iconUrl.isBlank()) {
-                iconUrl = "https://" + config.domain + (iconUrl.startsWith("/") ? "" : "/") + iconUrl;
-            }
-            badge.put("image_url", iconUrl);
-            badge.put("image@2x_url", iconUrl);
-            badge.put("url", "");
-            badge.put("awarded_at", joinDate);
-            badges.add(badge);
+            badges.add(formatBadge(user.customBadgeName, user.customBadgeIcon, "", joinDate, config));
         }
         root.put("badges", badges);
 
@@ -199,10 +187,45 @@ public class UserResponseBuilder {
         }
         root.put("groups", groups);
 
-        root.put("server_name", config.serverName);
+        root.put("server_name", config.serverName());
         root.put("server_version", config.serverVersion);
 
         return root;
+    }
+
+    /** What the game reads as APITeam, or null. Clans have no picture. */
+    public static Map<String, Object> teamOf(User.Team team) {
+        if (team == null) return null;
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("id", team.id());
+        map.put("name", team.name());
+        map.put("short_name", team.tag());
+        map.put("flag_url", null);
+        return map;
+    }
+
+    /** Code and English name of a country; an account without one gets XX. */
+    public static Map<String, Object> countryOf(String country) {
+        String code = country != null && !country.isBlank() ? country.toUpperCase() : "XX";
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("code", code);
+        map.put("name", code.equals("XX") ? "Unknown" : Locale.of("", code).getDisplayCountry(Locale.ENGLISH));
+        return map;
+    }
+
+    static Map<String, Object> formatBadge(String description, String imageUrl, String url, String awardedAt, ServerConfig config) {
+        String image = imageUrl != null ? imageUrl.trim() : "";
+        if (!image.startsWith("http://") && !image.startsWith("https://") && !image.isBlank()) {
+            boolean isLocal = config.domain.startsWith("localhost") || config.domain.startsWith("127.0.0.1");
+            image = (isLocal ? "http://" : "https://") + config.domain + (image.startsWith("/") ? "" : "/") + image;
+        }
+        Map<String, Object> badge = new LinkedHashMap<>();
+        badge.put("description", description);
+        badge.put("image_url", image);
+        badge.put("image@2x_url", image);
+        badge.put("url", url == null ? "" : url);
+        badge.put("awarded_at", awardedAt);
+        return badge;
     }
 
     public static Map<String, Object> formatScore(com.osuserverlist.lazer.models.ScoreRecord sc, ServerConfig config) {
@@ -225,6 +248,7 @@ public class UserResponseBuilder {
         userObj.put("id", sc.userId);
         userObj.put("username", sc.username != null && !sc.username.isBlank() ? sc.username : "User " + sc.userId);
         userObj.put("country_code", sc.country != null && !sc.country.isBlank() ? sc.country.toUpperCase() : "XX");
+        userObj.put("team", teamOf(sc.team));
         userObj.put("avatar_url", getAvatarUrl(sc.userId, config));
         userObj.put("cover_url", getCoverUrl(null, config));
         map.put("user", userObj);
@@ -538,22 +562,18 @@ public class UserResponseBuilder {
                 return scheme + config.domain + "/api/v1/banner/" + banner;
             }
         }
-        return "https://assets.ppy.sh/user-profile-covers/default.jpg";
+        return config.profileBanner();
     }
 
-    public static Map<String, Object> formatRankingUser(User user, UserStatistics stats, int mode, int rank, ServerConfig config) {
-        Map<String, Object> item = new LinkedHashMap<>();
-
+    /** A player inside another answer: name, country, team and pictures, without statistics. */
+    public static Map<String, Object> formatCompactUser(User user, ServerConfig config) {
         Map<String, Object> userObj = new LinkedHashMap<>();
         userObj.put("id", user.id);
         userObj.put("username", user.name);
-        String countryCode = (user.country != null && !user.country.isBlank()) ? user.country.toUpperCase() : "XX";
-        userObj.put("country_code", countryCode);
-
-        Map<String, Object> country = new LinkedHashMap<>();
-        country.put("code", countryCode);
-        country.put("name", countryCode);
+        Map<String, Object> country = countryOf(user.country);
+        userObj.put("country_code", country.get("code"));
         userObj.put("country", country);
+        userObj.put("team", teamOf(user.team));
 
         String avatarUrl = getAvatarUrl(user.id, config);
         userObj.put("avatar_url", avatarUrl);
@@ -576,8 +596,13 @@ public class UserResponseBuilder {
         userObj.put("pm_friends_only", false);
         userObj.put("profile_colour", null);
         userObj.put("default_group", "default");
+        return userObj;
+    }
 
-        item.put("user", userObj);
+    public static Map<String, Object> formatRankingUser(User user, UserStatistics stats, int mode, int rank, ServerConfig config) {
+        Map<String, Object> item = new LinkedHashMap<>();
+
+        item.put("user", formatCompactUser(user, config));
 
         item.put("global_rank", rank);
         item.put("country_rank", stats.countryRank != null && stats.countryRank > 0 ? stats.countryRank : rank);

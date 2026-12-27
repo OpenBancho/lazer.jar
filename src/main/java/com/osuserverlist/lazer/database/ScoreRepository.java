@@ -28,6 +28,7 @@ public class ScoreRepository {
     private static final String SCORE_SELECT = """
             SELECT s.*,
                    COALESCE(u.name, '') AS user_name, COALESCE(u.country, 'XX') AS user_country,
+                   cl.id AS clan_id, cl.name AS clan_name, cl.tag AS clan_tag,
                    COALESCE(m.id, 0) AS map_id, COALESCE(m.set_id, 0) AS set_id,
                    COALESCE(m.status, 0) AS map_status,
                    COALESCE(m.artist, '') AS artist, COALESCE(m.title, '') AS title,
@@ -38,6 +39,7 @@ public class ScoreRepository {
                    COALESCE(m.total_length, 0) AS total_length, COALESCE(m.max_combo, 0) AS map_max_combo
             FROM scores s
             LEFT JOIN users u ON u.id = s.userid
+            LEFT JOIN clans cl ON cl.id = u.clan_id
             LEFT JOIN maps m ON m.md5 = s.map_md5
             """;
 
@@ -71,8 +73,8 @@ public class ScoreRepository {
 
     public int findScoreRank(String mapMd5, int mode, float pp, long classicScore) {
         if (mapMd5 == null || mapMd5.isBlank()) return 1;
-        String sql = "SELECT COUNT(*) + 1 FROM scores WHERE map_md5 = ? AND mode = ? AND status = 2 "
-                + "AND grade != 'F' AND (pp > ? OR (pp = ? AND score > ?))";
+        String sql = "SELECT COUNT(*) + 1 FROM scores s JOIN users u ON u.id = s.userid AND (u.priv & 1) = 1 "
+                + "WHERE s.map_md5 = ? AND s.mode = ? AND s.status = 2 AND s.grade != 'F' AND (s.pp > ? OR (s.pp = ? AND s.score > ?))";
         try (Connection conn = db.getConnection();
              PreparedStatement stmt = conn.prepareStatement(sql)) {
             stmt.setString(1, mapMd5);
@@ -143,7 +145,7 @@ public class ScoreRepository {
             return Collections.emptyList();
         }
         String sql = SCORE_SELECT.replace("LEFT JOIN users u", "JOIN users u")
-                + " WHERE s.map_md5 = ? AND s.mode = ? AND s.status = 2 AND s.grade != 'F'"
+                + " WHERE s.map_md5 = ? AND s.mode = ? AND s.status = 2 AND s.grade != 'F' AND (u.priv & 1) = 1"
                 + " ORDER BY s.pp DESC, s.score DESC LIMIT ?";
         List<ScoreRecord> list = new ArrayList<>();
         try (Connection conn = db.getConnection();
@@ -482,7 +484,8 @@ public class ScoreRepository {
 
                 int position = 1;
                 if (passed && !mapMd5.isBlank()) {
-                    String rankSql = "SELECT COUNT(*) + 1 AS pos FROM scores WHERE map_md5 = ? AND mode = ? AND status = 2 AND score > ?";
+                    String rankSql = "SELECT COUNT(*) + 1 AS pos FROM scores s JOIN users u ON u.id = s.userid AND (u.priv & 1) = 1 "
+                            + "WHERE s.map_md5 = ? AND s.mode = ? AND s.status = 2 AND s.score > ?";
                     try (PreparedStatement stmt = conn.prepareStatement(rankSql)) {
                         stmt.setString(1, mapMd5);
                         stmt.setInt(2, effectiveMode);
@@ -791,6 +794,7 @@ public class ScoreRepository {
         try {
             sc.username = rs.getString("user_name");
             sc.country = rs.getString("user_country");
+            sc.team = UserRepository.mapTeam(rs);
         } catch (SQLException ignored) {}
 
         try {

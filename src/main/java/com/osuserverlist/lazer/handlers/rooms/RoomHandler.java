@@ -652,6 +652,7 @@ public class RoomHandler implements Handler {
         userObj.put("id", user.id);
         userObj.put("username", user.name);
         userObj.put("country_code", user.country != null && !user.country.isBlank() ? user.country.toUpperCase() : "XX");
+        userObj.put("team", UserResponseBuilder.teamOf(user.team));
         userObj.put("avatar_url", UserResponseBuilder.getAvatarUrl(user.id, config));
         userObj.put("cover_url", UserResponseBuilder.getCoverUrl(user.customBanner, config));
         scoreMap.put("user", userObj);

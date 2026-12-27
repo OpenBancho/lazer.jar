@@ -1,7 +1,9 @@
 package com.osuserverlist.lazer.plugin.api;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.function.Consumer;
+import java.util.function.IntFunction;
 
 import io.javalin.http.Handler;
 
@@ -32,4 +34,10 @@ public interface LazerPluginRegistry {
 
     /** Called after a solo score has been stored, before the client gets its answer. Keep it quick. */
     LazerPluginRegistry onScoreSaved(Consumer<ScoreSavedEvent> listener);
+
+    /**
+     * Adds badges to profiles. Called with the player's id every time a full profile is built, so keep it quick. If it
+     * throws, the profile is shown without these badges.
+     */
+    LazerPluginRegistry userBadges(IntFunction<List<UserBadge>> provider);
 }

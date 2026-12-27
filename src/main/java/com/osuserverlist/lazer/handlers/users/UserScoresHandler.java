@@ -1,5 +1,6 @@
 package com.osuserverlist.lazer.handlers.users;
 
+import com.osuserverlist.lazer.auth.AuthService;
 import com.osuserverlist.lazer.config.ServerConfig;
 import com.osuserverlist.lazer.database.DatabaseManager;
 import com.osuserverlist.lazer.models.ScoreRecord;
@@ -14,10 +15,12 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 public class UserScoresHandler implements Handler {
+    private final AuthService authService;
     private final DatabaseManager databaseManager;
     private final ServerConfig config;
 
-    public UserScoresHandler(DatabaseManager databaseManager, ServerConfig config) {
+    public UserScoresHandler(AuthService authService, DatabaseManager databaseManager, ServerConfig config) {
+        this.authService = authService;
         this.databaseManager = databaseManager;
         this.config = config;
     }
@@ -30,13 +33,7 @@ public class UserScoresHandler implements Handler {
             return;
         }
 
-        User user = null;
-        if (userIdParam.matches("^\\d+$")) {
-            user = databaseManager.users().findUserById(Integer.parseInt(userIdParam));
-        } else {
-            user = databaseManager.users().findUserByName(userIdParam.replaceFirst("^@", ""));
-        }
-
+        User user = authService.publicUser(ctx, userIdParam);
         if (user == null) {
             ctx.status(404).json(Map.of("error", "user_not_found"));
             return;

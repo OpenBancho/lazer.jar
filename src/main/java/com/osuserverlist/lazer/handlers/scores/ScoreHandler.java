@@ -48,6 +48,11 @@ public class ScoreHandler {
         }
     }
 
+    /** The scores of a restricted player are as hidden as the player. */
+    private boolean isPublic(Context ctx, int userId) {
+        return authService.publicUser(ctx, String.valueOf(userId)) != null;
+    }
+
     /** GET /scores/{score} and /scores/{ruleset}/{score} */
     public void handleGetScore(@NotNull Context ctx) {
         long id = parseId(ctx, "score");
@@ -56,7 +61,7 @@ public class ScoreHandler {
             return;
         }
         ScoreRecord sc = databaseManager.scores().findScoreById(id);
-        if (sc == null) {
+        if (sc == null || !isPublic(ctx, sc.userId)) {
             ctx.status(404).json(Map.of("error", "Score not found"));
             return;
         }
@@ -71,7 +76,7 @@ public class ScoreHandler {
             return;
         }
         ScoreRecord sc = databaseManager.scores().findScoreById(id);
-        if (sc == null) {
+        if (sc == null || !isPublic(ctx, sc.userId)) {
             ctx.status(404).json(Map.of("error", "Score not found"));
             return;
         }
@@ -111,7 +116,7 @@ public class ScoreHandler {
             return;
         }
         int mode = modeParam(ctx, 0);
-        ScoreRecord best = databaseManager.scores().findUserBeatmapScore(beatmapId, userId, mode);
+        ScoreRecord best = isPublic(ctx, userId) ? databaseManager.scores().findUserBeatmapScore(beatmapId, userId, mode) : null;
         if (best == null) {
             ctx.status(404).json(Map.of("error", "Score not found"));
             return;
@@ -142,6 +147,10 @@ public class ScoreHandler {
             return;
         }
         List<Map<String, Object>> scores = new ArrayList<>();
+        if (!isPublic(ctx, userId)) {
+            ctx.json(Map.of("scores", scores));
+            return;
+        }
         for (ScoreRecord sc : databaseManager.scores().findUserBeatmapScores(beatmapId, userId, modeParam(ctx, 0))) {
             scores.add(UserResponseBuilder.formatScore(sc, config));
         }

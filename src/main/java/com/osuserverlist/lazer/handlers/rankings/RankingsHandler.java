@@ -34,6 +34,11 @@ public class RankingsHandler {
             return;
         }
 
+        if ("team".equalsIgnoreCase(typeParam)) {
+            handleGetTeamRankings(ctx, mode);
+            return;
+        }
+
         if ("spotlight".equalsIgnoreCase(typeParam) || "spotlights".equalsIgnoreCase(typeParam) || "charts".equalsIgnoreCase(typeParam)) {
             Map<String, Object> resp = new LinkedHashMap<>();
             resp.put("cursor", null);
@@ -44,13 +49,7 @@ public class RankingsHandler {
             return;
         }
 
-        int page = 1;
-        String pageParam = ctx.queryParam("page");
-        if (pageParam != null && !pageParam.isBlank()) {
-            try {
-                page = Math.max(Integer.parseInt(pageParam.trim()), 1);
-            } catch (NumberFormatException ignored) {}
-        }
+        int page = pageOf(ctx);
 
         String countryParam = ctx.queryParam("country");
         int pageSize = 50;
@@ -59,13 +58,7 @@ public class RankingsHandler {
         int total = databaseManager.rankings().countRankings(mode, countryParam);
 
         Map<String, Object> resp = new LinkedHashMap<>();
-        if (page * pageSize < total) {
-            Map<String, Object> cursor = new LinkedHashMap<>();
-            cursor.put("page", page + 1);
-            resp.put("cursor", cursor);
-        } else {
-            resp.put("cursor", null);
-        }
+        resp.put("cursor", (long) page * pageSize < total ? Map.of("page", page + 1) : null);
         resp.put("total", total);
 
         List<Map<String, Object>> ranking = new ArrayList<>();
@@ -83,26 +76,14 @@ public class RankingsHandler {
         String rulesetParam = ctx.pathParam("ruleset");
         int mode = UserResponseBuilder.parseMode(rulesetParam);
 
-        int page = 1;
-        String pageParam = ctx.queryParam("page");
-        if (pageParam != null && !pageParam.isBlank()) {
-            try {
-                page = Math.max(Integer.parseInt(pageParam.trim()), 1);
-            } catch (NumberFormatException ignored) {}
-        }
+        int page = pageOf(ctx);
 
         int pageSize = 50;
         List<RankingRepository.CountryRankingRecord> records = databaseManager.rankings().findCountryRankings(mode, page, pageSize);
         int total = databaseManager.rankings().countCountryRankings(mode);
 
         Map<String, Object> resp = new LinkedHashMap<>();
-        if (page * pageSize < total) {
-            Map<String, Object> cursor = new LinkedHashMap<>();
-            cursor.put("page", page + 1);
-            resp.put("cursor", cursor);
-        } else {
-            resp.put("cursor", null);
-        }
+        resp.put("cursor", (long) page * pageSize < total ? Map.of("page", page + 1) : null);
         resp.put("total", total);
 
         List<Map<String, Object>> ranking = new ArrayList<>();
@@ -113,15 +94,75 @@ public class RankingsHandler {
             item.put("play_count", c.playCount);
             item.put("ranked_score", c.rankedScore);
             item.put("performance", c.performance);
-            Map<String, Object> countryObj = new LinkedHashMap<>();
-            countryObj.put("code", c.code);
-            countryObj.put("name", c.code);
-            item.put("country", countryObj);
+            item.put("country", UserResponseBuilder.countryOf(c.code));
             ranking.add(item);
         }
         resp.put("ranking", ranking);
 
         ctx.status(200).json(resp);
+    }
+
+    private static int pageOf(Context ctx) {
+        String page = ctx.queryParam("page");
+        try {
+            // The upper end keeps page * pageSize inside an int.
+            return page == null ? 1 : Math.clamp(Long.parseLong(page.trim()), 1, 1_000_000);
+        } catch (NumberFormatException e) {
+            return 1;
+        }
+    }
+
+    private static Map<String, Object> teamRow(RankingRepository.TeamRankingRecord record, int mode) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("team", UserResponseBuilder.teamOf(record.team()));
+        row.put("team_id", record.team().id());
+        row.put("ruleset_id", mode);
+        row.put("performance", record.performance());
+        row.put("ranked_score", record.rankedScore());
+        row.put("play_count", record.playCount());
+        row.put("member_count", record.members());
+        return row;
+    }
+
+    private void handleGetTeamRankings(Context ctx, int mode) {
+        int page = pageOf(ctx);
+        int pageSize = 50;
+        int total = databaseManager.rankings().countTeamRankings();
+
+        Map<String, Object> resp = new LinkedHashMap<>();
+        resp.put("cursor", (long) page * pageSize < total ? Map.of("page", page + 1) : null);
+        resp.put("total", total);
+        resp.put("ranking", databaseManager.rankings().findTeamRankings(mode, page, pageSize).stream()
+                .map(record -> teamRow(record, mode)).toList());
+        ctx.json(resp);
+    }
+
+    /** GET /teams/{team}[/{ruleset}] -- a clan by its id, with its public members. */
+    public void handleGetTeam(@NotNull Context ctx) {
+        String id = ctx.pathParam("team");
+        int mode = UserResponseBuilder.parseMode(ctx.pathParamMap().get("ruleset"));
+        RankingRepository.TeamRankingRecord record = id.matches("\\d{1,9}")
+                ? databaseManager.rankings().findTeam(Integer.parseInt(id), mode) : null;
+        if (record == null) {
+            ctx.status(404).json(Map.of("error", "Team not found"));
+            return;
+        }
+
+        Map<String, Object> statistics = teamRow(record, mode);
+        statistics.remove("team");
+        // Without pp a clan is unranked, like a player.
+        statistics.put("rank", record.performance() > 0 ? record.position() : null);
+
+        Map<String, Object> resp = UserResponseBuilder.teamOf(record.team());
+        resp.put("statistics", statistics);
+        resp.put("members", databaseManager.rankings().findTeamMembers(record.team().id(), mode).stream().map(member -> {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("user", UserResponseBuilder.formatCompactUser(member.user(), config));
+            row.put("role", member.clanPriv() == 3 ? "owner" : member.clanPriv() == 2 ? "officer" : "member");
+            row.put("performance", member.pp());
+            return row;
+        }).toList());
+        ctx.json(resp);
     }
 
     public void handleGetKudosuRankings(@NotNull Context ctx) {

@@ -94,12 +94,14 @@
 ### 4. User Profiles & Social Expansion
 - [ ] **Profile Customization**
   - [x] Bio page (`PUT /api/v2/users/{id}/page`; banners come from the shared DB)
-  - [ ] Badges & title management
+  - [x] Badges (custom badge from the shared DB, more from plugins)
+  - [x] Teams (the clans of `bancho.jar`) on every user, `/api/v2/teams/{id}[/{ruleset}]`, `/api/v2/rankings/{ruleset}/team`
   - [x] User statistics history graphs (rank history snapshots, monthly playcounts)
 - [x] **Profile extras** (`/users/{id}/recent_activity`, `/beatmapsets/{type}` favourite/most_played/ranked/loved/pending/graveyard, `/beatmaps-passed`)
 - [x] **Comments System** (`/api/v2/comments`)
   - [x] Beatmapset & score comments posting (edit, soft delete, replies)
   - [x] Comment upvotes (pinned comments: stored, no endpoint yet)
+  - [x] The website comments for a player with a service key (`STAFF_API_KEYS`) and `X-Acting-User: <id>`
 - [ ] **Beatmap Discussions & Mapping**
   - [ ] Mapping modding discussions (`/api/v2/beatmapsets/discussions`)
   - [ ] Kudosu balance transactions & awarding
@@ -118,20 +120,21 @@
 
 ### 6. Beatmap Packs & Daily Challenges
 - [ ] **Beatmap Packs** (`/api/v2/beatmaps/packs`)
-  - [x] Pack categories (standard, featured_artist, tournament, loved, chart, theme, artist; staff `PUT`)
+  - [x] Pack categories (standard, featured_artist, tournament, loved, chart, theme, artist; staff `PUT`/`DELETE`)
   - [x] Direct pack archive downloading (`/beatmaps/packs/{tag}/download` redirects to the configured archive URL)
 - [ ] **Daily Challenge**
   - [x] Daily featured beatmap selection (`GET/PUT /api/v2/daily-challenge`, staff schedule per UTC day; room auto-created)
-  - [ ] Daily challenge leaderboards & special streaks
+  - [x] Past challenges and their leaderboards (`/api/v2/daily-challenge/days`, `/api/v2/daily-challenge/{date}/scores`)
+  - [ ] Special streaks
 
 ---
 
 ### 7. Documentation & Platform Services
 - [ ] **Changelog & News**
-  - [x] News articles listing (`/api/v2/news`, staff `PUT`)
-  - [x] Server build changelog stream (`/api/v2/changelog`, staff `PUT`)
+  - [x] News articles listing (`/api/v2/news?year=&page=`, staff `PUT`/`DELETE`)
+  - [x] Server build changelog stream (`/api/v2/changelog?stream=`, staff `PUT`/`DELETE`)
 - [ ] **Wiki**
-  - [x] Server rules, FAQ, and tutorials (`/api/v2/wiki/{locale}/{path}`, staff `PUT /api/v2/wiki`)
+  - [x] Server rules, FAQ, and tutorials (`/api/v2/wiki/{locale}` lists the pages, `/api/v2/wiki/{locale}/{path}`, staff `PUT`/`DELETE /api/v2/wiki`)
 
 ---
 
