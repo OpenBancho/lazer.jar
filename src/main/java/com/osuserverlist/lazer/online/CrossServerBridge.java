@@ -116,7 +116,11 @@ public class CrossServerBridge {
                 case "beatmap_status" -> {
                     String md5 = node.path("md5").asText("");
                     int setId = node.path("set_id").asInt(0);
-                    if (db != null) db.beatmaps().invalidate(md5, setId);
+                    if (db != null) {
+                        db.beatmaps().invalidate(md5, setId);
+                        // The set may have a new version on osu!: its PP must not come from the old files.
+                        com.osuserverlist.lazer.calculators.PerformanceCalculator.forgetFiles(db.beatmaps().findOfficialIds(setId));
+                    }
                 }
                 case "user_restrict" -> {
                     int userId = node.path("user_id").asInt(0);

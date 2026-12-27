@@ -282,6 +282,22 @@ public class BeatmapRepository {
         }
     }
 
+    /** The maps of a set that comes from osu!, empty for one players submitted here. */
+    public List<Integer> findOfficialIds(int setId) {
+        List<Integer> ids = new ArrayList<>();
+        if (setId <= 0) return ids;
+        try (Connection conn = db.getConnection();
+             PreparedStatement stmt = conn.prepareStatement("SELECT id FROM maps WHERE set_id = ? AND server = 'osu!'")) {
+            stmt.setInt(1, setId);
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) ids.add(rs.getInt(1));
+            }
+        } catch (SQLException e) {
+            logger.error("Error finding the maps of set {}: {}", setId, e.getMessage());
+        }
+        return ids;
+    }
+
     /** Whether players submitted this set to this server. */
     public boolean isSubmitted(int setId) {
         try (Connection conn = db.getConnection();

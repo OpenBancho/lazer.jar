@@ -13,6 +13,7 @@
 ## Features
 
 - [x] **OAuth2 Authentication** (`/oauth/token`, `/api/v2/oauth/token`)
+- [x] **Sign-up inside the game** (`/users`, handed on to `bancho.jar` at `BANCHO_URL`)
 - [x] **API v2 Endpoints**
   - [x] Current user info & stats (`/api/v2/me`)
   - [x] User profiles, stats, and rankings (`/api/v2/users/{id}`)

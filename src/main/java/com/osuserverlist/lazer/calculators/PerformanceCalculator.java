@@ -167,6 +167,19 @@ public class PerformanceCalculator {
         }
     }
 
+    /** Drops the stored .osu files, so that the next use downloads the current ones. */
+    public static void forgetFiles(java.util.List<Integer> beatmapIds) {
+        if (beatmapIds.isEmpty()) return;
+        ATTRIBUTE_CACHE.clear();
+        for (int id : beatmapIds) {
+            try {
+                Files.deleteIfExists(MAPS_DIR.resolve(id + ".osu"));
+            } catch (java.io.IOException e) {
+                logger.warn("Could not drop the old file of map {}: {}", id, e.getMessage());
+            }
+        }
+    }
+
     private static byte[] getOrDownloadMap(long beatmapId) {
         try {
             // 1. Check local data/maps

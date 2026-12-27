@@ -99,6 +99,7 @@ public class App {
         com.osuserverlist.lazer.signalr.NotificationHub notificationHub = new com.osuserverlist.lazer.signalr.NotificationHub(authService, databaseManager, onlineManager);
         NotificationsHandler notificationsHandler = new NotificationsHandler(authService, databaseManager, notificationHub, config);
         relationshipsHandler.setNotificationsHandler(notificationsHandler);
+        com.osuserverlist.lazer.handlers.auth.RegistrationHandler registrationHandler = new com.osuserverlist.lazer.handlers.auth.RegistrationHandler(config);
         MiscHandler miscHandler = new MiscHandler(config);
         com.osuserverlist.lazer.signalr.SpectatorHub spectatorHub = new com.osuserverlist.lazer.signalr.SpectatorHub(authService, databaseManager, onlineManager);
         ChatHandler chatHandler = new ChatHandler(authService, databaseManager, onlineManager, config, notificationHub);
@@ -215,6 +216,7 @@ public class App {
             javalinConfig.routes.get("/api/v2/me/beatmapset-favourites", beatmapSocialHandler::handleMyFavourites);
             javalinConfig.routes.get("/api/v2/me", meHandler);
             javalinConfig.routes.put("/api/v2/me/options", meHandler::handleOptions);
+            javalinConfig.routes.post("/users", registrationHandler::handle);
             javalinConfig.routes.post("/api/v2/reports", reportHandler::handleReport);
             javalinConfig.routes.post("/api/v2/screenshots", screenshotHandler::handleUpload);
             javalinConfig.routes.get("/ss/{file}", screenshotHandler::handleGet);
