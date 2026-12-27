@@ -3,9 +3,11 @@ package com.osuserverlist.lazer.handlers.beatmaps;
 import com.osuserverlist.lazer.handlers.users.UserResponseBuilder;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.osuserverlist.lazer.auth.AuthService;
 import com.osuserverlist.lazer.config.ServerConfig;
 import com.osuserverlist.lazer.database.DatabaseManager;
 import com.osuserverlist.lazer.models.BeatmapRecord;
+import com.osuserverlist.lazer.models.User;
 import io.javalin.http.Context;
 import org.jetbrains.annotations.NotNull;
 import org.slf4j.Logger;
@@ -27,6 +29,7 @@ public class BeatmapHandler {
     private final DatabaseManager databaseManager;
     private final ServerConfig config;
     private final HttpClient httpClient;
+    private volatile AuthService authService;
 
     public BeatmapHandler(DatabaseManager databaseManager, ServerConfig config) {
         this.databaseManager = databaseManager;
@@ -35,6 +38,17 @@ public class BeatmapHandler {
                 .followRedirects(HttpClient.Redirect.NORMAL)
                 .connectTimeout(Duration.ofSeconds(6))
                 .build();
+    }
+
+    public void setAuthService(AuthService authService) {
+        this.authService = authService;
+    }
+
+    private int viewerId(Context ctx) {
+        AuthService auth = this.authService;
+        if (auth == null || ctx == null) return 0;
+        User caller = auth.caller(ctx);
+        return caller != null ? caller.id : 0;
     }
 
     public void handleSearchBeatmapsets(@NotNull Context ctx) {
@@ -261,7 +275,7 @@ public class BeatmapHandler {
             return;
         }
 
-        Map<String, Object> resp = formatBeatmapset(beatmapsetId, maps);
+        Map<String, Object> resp = formatBeatmapset(beatmapsetId, maps, viewerId(ctx));
         ctx.status(200).json(resp);
     }
 
@@ -273,7 +287,7 @@ public class BeatmapHandler {
                 BeatmapRecord bm = databaseManager.beatmaps().findBeatmapById(beatmapId);
                 if (bm != null && bm.setId > 0) {
                     List<BeatmapRecord> maps = databaseManager.beatmaps().findBeatmapsBySetId(bm.setId);
-                    ctx.status(200).json(formatBeatmapset(bm.setId, maps));
+                    ctx.status(200).json(formatBeatmapset(bm.setId, maps, viewerId(ctx)));
                     return;
                 }
             } catch (NumberFormatException ignored) {}
@@ -347,17 +361,18 @@ public class BeatmapHandler {
             return;
         }
 
-        ctx.status(200).json(formatSingleBeatmap(bm));
+        ctx.status(200).json(formatSingleBeatmap(bm, viewerId(ctx)));
     }
 
     public void handleLookupBeatmap(@NotNull Context ctx) {
+        int viewer = viewerId(ctx);
         String idStr = ctx.queryParam("id");
         if (idStr != null && !idStr.isBlank()) {
             try {
                 int beatmapId = Integer.parseInt(idStr.trim());
                 BeatmapRecord bm = databaseManager.beatmaps().findBeatmapById(beatmapId);
                 if (bm != null) {
-                    ctx.status(200).json(formatSingleBeatmap(bm));
+                    ctx.status(200).json(formatSingleBeatmap(bm, viewer));
                     return;
                 }
             } catch (NumberFormatException ignored) {}
@@ -367,7 +382,16 @@ public class BeatmapHandler {
         if (checksum != null && !checksum.isBlank()) {
             BeatmapRecord bm = databaseManager.beatmaps().findBeatmapByMd5(checksum.trim());
             if (bm != null) {
-                ctx.status(200).json(formatSingleBeatmap(bm));
+                ctx.status(200).json(formatSingleBeatmap(bm, viewer));
+                return;
+            }
+        }
+
+        String filename = ctx.queryParam("filename");
+        if (filename != null && !filename.isBlank()) {
+            BeatmapRecord bm = databaseManager.beatmaps().findBeatmapByFilename(filename.trim());
+            if (bm != null) {
+                ctx.status(200).json(formatSingleBeatmap(bm, viewer));
                 return;
             }
         }
@@ -396,7 +420,15 @@ public class BeatmapHandler {
     }
 
     public Map<String, Object> formatBeatmapset(int setId, List<BeatmapRecord> maps) {
+        return formatBeatmapset(setId, maps, 0);
+    }
+
+    public Map<String, Object> formatBeatmapset(int setId, List<BeatmapRecord> maps, int viewerUserId) {
         BeatmapRecord main = maps.get(0);
+        int playCount = 0;
+        for (BeatmapRecord bm : maps) playCount += Math.max(bm.plays, 0);
+        int favCount = databaseManager.beatmaps().countFavourites(setId);
+        boolean hasFav = viewerUserId > 0 && databaseManager.beatmaps().hasFavourited(viewerUserId, setId);
 
         Map<String, Object> set = new LinkedHashMap<>();
         set.put("id", setId);
@@ -412,9 +444,9 @@ public class BeatmapHandler {
         set.put("spotlight", false);
         set.put("video", false);
         set.put("storyboard", false);
-        set.put("has_favourited", false);
-        set.put("play_count", 0);
-        set.put("favourite_count", 0);
+        set.put("has_favourited", hasFav);
+        set.put("play_count", playCount);
+        set.put("favourite_count", favCount);
         set.put("submitted_date", "2026-01-01T00:00:00Z");
         set.put("ranked_date", "2026-01-01T00:00:00Z");
         set.put("last_updated", "2026-01-01T00:00:00Z");
@@ -433,12 +465,16 @@ public class BeatmapHandler {
     }
 
     public Map<String, Object> formatSingleBeatmap(BeatmapRecord bm) {
+        return formatSingleBeatmap(bm, 0);
+    }
+
+    public Map<String, Object> formatSingleBeatmap(BeatmapRecord bm, int viewerUserId) {
         Map<String, Object> b = formatSingleBeatmapNoSet(bm);
         List<BeatmapRecord> setMaps = databaseManager.beatmaps().findBeatmapsBySetId(bm.setId);
         if (setMaps.isEmpty()) {
             setMaps = List.of(bm);
         }
-        b.put("beatmapset", formatBeatmapset(bm.setId, setMaps));
+        b.put("beatmapset", formatBeatmapset(bm.setId, setMaps, viewerUserId));
         return b;
     }
 

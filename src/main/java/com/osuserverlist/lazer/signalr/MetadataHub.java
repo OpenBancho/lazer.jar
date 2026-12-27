@@ -39,6 +39,7 @@ public class MetadataHub {
 
     private final Map<String, ClientSession> sessions = new ConcurrentHashMap<>();
     private final Map<Integer, Value> userActivities = new ConcurrentHashMap<>();
+    private final Map<Integer, Integer> userStatuses = new ConcurrentHashMap<>();
 
     /** Room of today's daily challenge, or null when there is none. The client shows its "Daily Challenge" button from it. */
     private volatile Long dailyChallengeRoomId = null;
@@ -125,9 +126,33 @@ public class MetadataHub {
         sessions.put(ctx.sessionId(), session);
 
         if (userId > 0) {
+            userStatuses.putIfAbsent(userId, session.currentStatus);
             onlineManager.markUserActive(userId);
+            broadcastUserPresence(userId, currentStatusOf(userId));
             logger.info("User {} connected to MetadataHub [{}]", userId, ctx.sessionId());
         }
+    }
+
+    public void disconnectUser(int userId) {
+        userActivities.remove(userId);
+        userStatuses.remove(userId);
+        onlineManager.markUserOffline(userId);
+        List<ClientSession> toClose = new ArrayList<>();
+        for (ClientSession s : sessions.values()) {
+            if (s.userId == userId) toClose.add(s);
+        }
+        for (ClientSession s : toClose) {
+            sessions.remove(s.ws.sessionId());
+            try {
+                s.ws.closeSession(4401, "Account restricted");
+            } catch (Exception ignored) {}
+        }
+        broadcastUserPresence(userId, 0);
+    }
+
+    private int currentStatusOf(int userId) {
+        Integer st = userStatuses.get(userId);
+        return st != null && st > 0 ? st : 2;
     }
 
     private void onClose(WsCloseContext ctx) {
@@ -142,6 +167,7 @@ public class MetadataHub {
             }
             if (!stillConnected) {
                 userActivities.remove(session.userId);
+                userStatuses.remove(session.userId);
                 onlineManager.markUserOffline(session.userId);
                 broadcastUserPresence(session.userId, 0); // 0 = Offline
             }
@@ -342,6 +368,7 @@ public class MetadataHub {
                 try {
                     session.currentStatus = unpacker.unpackInt();
                     if (session.userId > 0) {
+                        userStatuses.put(session.userId, session.currentStatus);
                         broadcastUserPresence(session.userId, session.currentStatus);
                     }
                 } catch (Exception ignored) {}
@@ -522,9 +549,20 @@ public class MetadataHub {
     }
 
     public void broadcastUserPresence(int userId, int status) {
+        List<Integer> reverseFriends = Collections.emptyList();
+        if (userId > 0 && databaseManager != null) {
+            try {
+                reverseFriends = databaseManager.users().findReverseFriendUserIds(userId);
+            } catch (Exception ignored) {}
+        }
+        Set<Integer> friendWatchers = reverseFriends.isEmpty() ? Collections.emptySet() : new HashSet<>(reverseFriends);
         for (ClientSession session : sessions.values()) {
-            if (session.watchingPresence && session.handshaken) {
+            if (!session.handshaken) continue;
+            if (session.watchingPresence) {
                 sendUserPresence(session, userId, status);
+            }
+            if (friendWatchers.contains(session.userId)) {
+                sendFriendPresence(session, userId, status);
             }
         }
     }
@@ -536,7 +574,7 @@ public class MetadataHub {
         }
 
         for (int uid : onlineIds) {
-            sendUserPresence(session, uid, 2); // 2 = Online
+            sendUserPresence(session, uid, currentStatusOf(uid));
         }
 
         sendFriendPresences(session);
@@ -547,7 +585,7 @@ public class MetadataHub {
         List<Integer> friends = databaseManager.users().findFriendUserIds(session.userId);
         for (int friendId : friends) {
             boolean isOnline = onlineManager.isUserOnline(friendId);
-            sendFriendPresence(session, friendId, isOnline ? 2 : 0);
+            sendFriendPresence(session, friendId, isOnline ? currentStatusOf(friendId) : 0);
         }
     }
 
@@ -695,10 +733,10 @@ public class MetadataHub {
 
                 if (session.watchingPresence) {
                     for (int uid : onlineIds) {
-                        sendUserPresence(session, uid, 2);
+                        sendUserPresence(session, uid, currentStatusOf(uid));
                     }
                     if (session.userId > 0) {
-                        sendUserPresence(session, session.userId, 2);
+                        sendUserPresence(session, session.userId, currentStatusOf(session.userId));
                     }
                 }
             }

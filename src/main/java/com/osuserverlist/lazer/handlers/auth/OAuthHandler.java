@@ -189,4 +189,40 @@ public class OAuthHandler implements Handler {
         ctx.contentType("application/json");
         ctx.json(resp);
     }
+
+    /** DELETE /api/v2/oauth/tokens/current */
+    public void handleRevokeCurrent(@NotNull Context ctx) {
+        String header = ctx.header("Authorization");
+        if (header == null || !header.regionMatches(true, 0, "Bearer ", 0, 7)) {
+            ctx.status(401).json(Map.of("error", "unauthorized"));
+            return;
+        }
+        String token = header.substring(7).trim();
+        authService.revokeAccessToken(token);
+        ctx.status(204);
+    }
+
+    /** POST /oauth/revoke */
+    public void handleRevoke(@NotNull Context ctx) {
+        String token = ctx.formParam("token");
+        if (token == null || token.isBlank()) {
+            String body = ctx.body();
+            if (body != null && body.trim().startsWith("{")) {
+                try {
+                    JsonNode json = MAPPER.readTree(body);
+                    if (json.has("token")) token = json.get("token").asText();
+                } catch (Exception ignored) {}
+            }
+        }
+        if (token == null || token.isBlank()) {
+            String header = ctx.header("Authorization");
+            if (header != null && header.regionMatches(true, 0, "Bearer ", 0, 7)) {
+                token = header.substring(7).trim();
+            }
+        }
+        if (token != null && !token.isBlank()) {
+            authService.revokeToken(token);
+        }
+        ctx.status(200).json(Map.of());
+    }
 }

@@ -1,5 +1,7 @@
 package com.osuserverlist.lazer.handlers.users;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.osuserverlist.lazer.database.UserRepository;
 
 import com.osuserverlist.lazer.handlers.beatmaps.BeatmapHandler;
@@ -17,6 +19,7 @@ import java.util.Map;
 
 public class UserResponseBuilder {
     private static final DateTimeFormatter ISO_FORMATTER = DateTimeFormatter.ISO_INSTANT;
+    private static final ObjectMapper JSON = new ObjectMapper();
 
     public static Map<String, Object> buildUserResponse(User user, UserStatistics stats, int mode, ServerConfig config) {
         return buildUserResponse(user, stats, mode, config, 0, new com.osuserverlist.lazer.database.UserRepository.ScoreCounts(), false);
@@ -253,10 +256,8 @@ public class UserResponseBuilder {
         userObj.put("cover_url", getCoverUrl(null, config));
         map.put("user", userObj);
 
-        // Stable scores (lazerScore == 0) always get the Classic mod prepended,
-        // matching official osu! server behaviour where all legacy scores carry CL.
-        boolean isStableScore = sc.lazerScore == 0;
-        map.put("mods", parseMods(sc.mods, isStableScore));
+        // Deserialize lossless lazer mods JSON when present; otherwise reconstruct from legacy bitmask.
+        map.put("mods", resolveScoreMods(sc));
 
         Map<String, Object> statistics = new LinkedHashMap<>();
         statistics.put("great", sc.n300);
@@ -316,6 +317,19 @@ public class UserResponseBuilder {
         return map;
     }
 
+    public static java.util.List<Map<String, Object>> resolveScoreMods(com.osuserverlist.lazer.models.ScoreRecord sc) {
+        if (sc.lazerModsJson != null && !sc.lazerModsJson.isBlank()) {
+            try {
+                java.util.List<Map<String, Object>> parsed = JSON.readValue(
+                        sc.lazerModsJson,
+                        new TypeReference<java.util.List<Map<String, Object>>>() {}
+                );
+                if (parsed != null) return parsed;
+            } catch (Exception ignored) {}
+        }
+        return parseMods(sc.mods, sc.lazerScore == 0);
+    }
+
     /**
      * Converts a legacy mod bitmask to the list format expected by the Lazer API.
      * When {@code addClassic} is true, prepends a Classic (CL) mod entry — this is
@@ -336,9 +350,26 @@ public class UserResponseBuilder {
         if ((mods & 128) != 0) list.add(Map.of("acronym", "RX"));
         if ((mods & 256) != 0) list.add(Map.of("acronym", "HT"));
         if ((mods & 1024) != 0) list.add(Map.of("acronym", "FL"));
+        if ((mods & 2048) != 0) list.add(Map.of("acronym", "AT"));
         if ((mods & 4096) != 0) list.add(Map.of("acronym", "SO"));
         if ((mods & 8192) != 0) list.add(Map.of("acronym", "AP"));
         if ((mods & 16384) != 0) list.add(Map.of("acronym", "PF"));
+        if ((mods & 32768) != 0) list.add(Map.of("acronym", "4K"));
+        if ((mods & 65536) != 0) list.add(Map.of("acronym", "5K"));
+        if ((mods & 131072) != 0) list.add(Map.of("acronym", "6K"));
+        if ((mods & 262144) != 0) list.add(Map.of("acronym", "7K"));
+        if ((mods & 524288) != 0) list.add(Map.of("acronym", "8K"));
+        if ((mods & 1048576) != 0) list.add(Map.of("acronym", "FI"));
+        if ((mods & 2097152) != 0) list.add(Map.of("acronym", "RD"));
+        if ((mods & 4194304) != 0) list.add(Map.of("acronym", "CN"));
+        if ((mods & 8388608) != 0) list.add(Map.of("acronym", "TP"));
+        if ((mods & 16777216) != 0) list.add(Map.of("acronym", "9K"));
+        if ((mods & 33554432) != 0) list.add(Map.of("acronym", "CO"));
+        if ((mods & 67108864) != 0) list.add(Map.of("acronym", "1K"));
+        if ((mods & 134217728) != 0) list.add(Map.of("acronym", "3K"));
+        if ((mods & 268435456) != 0) list.add(Map.of("acronym", "2K"));
+        if ((mods & 536870912) != 0) list.add(Map.of("acronym", "SV2"));
+        if ((mods & 1073741824) != 0) list.add(Map.of("acronym", "MR"));
         return list;
     }
 
@@ -456,7 +487,7 @@ public class UserResponseBuilder {
         String ac = acronym.toUpperCase().trim();
         int baseMode = rulesetId % 4;
         return switch (ac) {
-            case "NM", "NF", "EZ", "TD", "HD", "HR", "SD", "DT", "HT", "NC", "FL", "SO", "PF", "CL", "RX", "AP" -> true;
+            case "NM", "NF", "EZ", "TD", "HD", "HR", "SD", "DT", "HT", "NC", "DC", "FL", "SO", "PF", "CL", "RX", "AP" -> true;
             case "FI", "1K", "2K", "3K", "4K", "5K", "6K", "7K", "8K", "9K" -> baseMode == 3;
             case "MR" -> baseMode == 3;
             default -> false;
@@ -464,8 +495,8 @@ public class UserResponseBuilder {
     }
 
     public static boolean isScoreRankedForPp(java.util.List<?> modsList, int modsBitmask, int rulesetId) {
-        // Genuinely unranked mods: AT(2048), RD(2097152), CN(4194304), TP(8388608), SV2(536870912)
-        int unrankedBitmask = 2048 | 2097152 | 4194304 | 8388608 | 536870912;
+        // Genuinely unranked mods: AT(2048), RD(2097152), CN(4194304), TP(8388608), CO(33554432), SV2(536870912)
+        int unrankedBitmask = 2048 | 2097152 | 4194304 | 8388608 | 33554432 | 536870912;
         if ((modsBitmask & unrankedBitmask) != 0) {
             return false;
         }
@@ -486,6 +517,9 @@ public class UserResponseBuilder {
                     if (rankedObj instanceof Boolean b && !b) {
                         return false;
                     }
+                    if (m.get("settings") instanceof Map<?, ?> st && !areSettingsRanked(acronym, st)) {
+                        return false;
+                    }
                 } else if (item instanceof String s) {
                     acronym = s;
                 }
@@ -495,6 +529,21 @@ public class UserResponseBuilder {
             }
         }
 
+        return true;
+    }
+
+    private static boolean areSettingsRanked(String acronym, Map<?, ?> settings) {
+        String ac = acronym == null ? "" : acronym.toUpperCase(Locale.ROOT).trim();
+        Object speedObj = settings.get("speed_change");
+        if (speedObj != null) {
+            double speed;
+            if (speedObj instanceof Number n) speed = n.doubleValue();
+            else {
+                try { speed = Double.parseDouble(speedObj.toString()); } catch (NumberFormatException e) { return false; }
+            }
+            if ((ac.equals("DT") || ac.equals("NC")) && Math.abs(speed - 1.5) > 1e-4) return false;
+            if ((ac.equals("HT") || ac.equals("DC")) && Math.abs(speed - 0.75) > 1e-4) return false;
+        }
         return true;
     }
 

@@ -54,6 +54,18 @@ public class SpectatorHub {
 
     public void shutdown() {
         scheduler.shutdownNow();
+        web.shutdown();
+    }
+
+    public void disconnectUser(int userId) {
+        Set<ClientSession> set = userSessions.remove(userId);
+        if (set == null) return;
+        for (ClientSession s : set) {
+            sessions.remove(s.sessionId);
+            try {
+                s.ws.closeSession(4401, "Account restricted");
+            } catch (Exception ignored) {}
+        }
     }
 
     /** The website's live spectator: gets every play session of the hub, see {@link WebSpectate}. */
@@ -459,6 +471,17 @@ public class SpectatorHub {
         }
 
         if (targetUserId > 0) {
+            // Hide restricted users from live spectating (allow self and staff).
+            var targetUser = databaseManager.users().findUserById(targetUserId);
+            if (targetUser != null && AuthService.isRestricted(targetUser)) {
+                var viewer = databaseManager.users().findUserById(session.userId);
+                boolean maySee = session.userId == targetUserId
+                        || (viewer != null && (viewer.privileges & AuthService.STAFF_MASK) != 0);
+                if (!maySee) {
+                    if (invocationId != null) sendVoidCompletion(session, invocationId);
+                    return;
+                }
+            }
             userWatchers.computeIfAbsent(targetUserId, k -> ConcurrentHashMap.newKeySet()).add(session);
             sessionWatchedUsers.computeIfAbsent(session.sessionId, k -> ConcurrentHashMap.newKeySet()).add(targetUserId);
 

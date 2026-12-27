@@ -1,6 +1,7 @@
 package com.osuserverlist.lazer.signalr;
 
 import com.osuserverlist.lazer.models.MultiplayerRoomData.BeatmapAvailability;
+import com.osuserverlist.lazer.models.MultiplayerRoomData.Countdown;
 import com.osuserverlist.lazer.models.MultiplayerRoomData.PlaylistItem;
 import com.osuserverlist.lazer.models.MultiplayerRoomData.Room;
 import com.osuserverlist.lazer.models.MultiplayerRoomData.RoomSettings;
@@ -24,6 +25,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static com.osuserverlist.lazer.signalr.MultiplayerHubCodec.*;
 
@@ -32,14 +36,23 @@ class MultiplayerHubActions {
     private static final Logger logger = LoggerFactory.getLogger(MultiplayerHubActions.class);
 
     private static final Set<String> HOST_ONLY_TARGETS = Set.of(
-            "changesettings", "startmatch", "abortmatch", "abortgameplay", "transferhost", "kickuser");
+            "changesettings", "startmatch", "abortmatch", "transferhost", "kickuser");
 
     private final MultiplayerHub hub;
     private final MultiplayerManager multiplayerManager;
+    private final AtomicInteger nextCountdownId = new AtomicInteger(1);
+    private final Map<Long, Map<Integer, ScheduledFuture<?>>> countdownFutures = new ConcurrentHashMap<>();
 
     MultiplayerHubActions(MultiplayerHub hub, MultiplayerManager multiplayerManager) {
         this.hub = hub;
         this.multiplayerManager = multiplayerManager;
+    }
+
+    private boolean isHostOrReferee(Room room, int userId) {
+        if (room == null || !room.users.containsKey(userId)) return false;
+        if (room.hostUserId == userId) return true;
+        RoomUser u = room.users.get(userId);
+        return u != null && u.role == 1;
     }
 
     void handleHubInvocation(ClientSession session, String invocationId, String target,
@@ -55,8 +68,8 @@ class MultiplayerHubActions {
 
         if (HOST_ONLY_TARGETS.contains(target.toLowerCase(Locale.ROOT))) {
             Room guarded = multiplayerManager.getRoom(session.currentRoomId);
-            if (guarded == null || !guarded.users.containsKey(session.userId) || guarded.hostUserId != session.userId) {
-                logger.warn("MultiplayerHub: user {} tried {} without being the host", session.userId, target);
+            if (!isHostOrReferee(guarded, session.userId)) {
+                logger.warn("MultiplayerHub: user {} tried {} without host/referee role", session.userId, target);
                 if (invocationId != null) {
                     hub.sendVoidCompletion(session, invocationId);
                 }
@@ -120,8 +133,12 @@ class MultiplayerHubActions {
             handleStartMatch(session, invocationId);
             return;
         }
-        if ("AbortMatch".equalsIgnoreCase(target) || "AbortGameplay".equalsIgnoreCase(target)) {
+        if ("AbortMatch".equalsIgnoreCase(target)) {
             handleAbortMatch(session, invocationId);
+            return;
+        }
+        if ("AbortGameplay".equalsIgnoreCase(target)) {
+            handleAbortGameplay(session, invocationId);
             return;
         }
         if ("TransferHost".equalsIgnoreCase(target)) {
@@ -134,6 +151,10 @@ class MultiplayerHubActions {
         }
         if ("InvitePlayer".equalsIgnoreCase(target)) {
             handleInvitePlayer(session, invocationId, unpacker, argCount);
+            return;
+        }
+        if ("SendMatchRequest".equalsIgnoreCase(target)) {
+            handleSendMatchRequest(session, invocationId, unpacker, argCount);
             return;
         }
 
@@ -223,6 +244,7 @@ class MultiplayerHubActions {
                 RoomSettings newSettings = parseRoomSettings(v);
                 if (newSettings != null) {
                     int oldQueueMode = room.settings.queueMode;
+                    int oldMatchType = room.settings.matchType;
                     if (newSettings.name != null && !newSettings.name.isBlank()) {
                         room.settings.name = newSettings.name;
                     }
@@ -238,6 +260,25 @@ class MultiplayerHubActions {
 
                     if (oldQueueMode != newSettings.queueMode) updatePlaylistOrder(room);
                     updateCurrentItem(room);
+
+                    if (oldMatchType != 2 && room.settings.matchType == 2) {
+                        int teamIdx = 0;
+                        for (RoomUser u : room.users.values()) {
+                            u.team = teamIdx++ % 2;
+                        }
+                        hub.broadcastToRoom(room, "MatchRoomStateChanged", 1,
+                                MultiplayerHubCodec::packTeamVersusRoomState);
+                        for (RoomUser u : room.users.values()) {
+                            final int uid = u.userId;
+                            final int team = u.team;
+                            hub.broadcastToRoom(room, "MatchUserStateChanged", 2, packer -> {
+                                packer.packInt(uid);
+                                packTeamVersusUserState(packer, team);
+                            });
+                        }
+                    } else if (oldMatchType == 2 && room.settings.matchType != 2) {
+                        hub.broadcastToRoom(room, "MatchRoomStateChanged", 1, packer -> packer.packNil());
+                    }
                 }
             } catch (Exception e) {
                 logger.warn("Failed to unpack settings: {}", e.getMessage());
@@ -245,6 +286,7 @@ class MultiplayerHubActions {
 
             if (invocationId != null) hub.sendVoidCompletion(session, invocationId);
             hub.broadcastToRoom(room, "SettingsChanged", 1, packer -> packRoomSettings(packer, room.settings));
+            checkAutoStart(room);
         } else if (invocationId != null) {
             hub.sendVoidCompletion(session, invocationId);
         }
@@ -290,6 +332,7 @@ class MultiplayerHubActions {
                     hub.broadcastToRoom(room, "RoomStateChanged", 1, packer -> packer.packInt(RoomState.OPEN.value));
                 }
             }
+            checkAutoStart(room);
         } else if (invocationId != null) {
             hub.sendVoidCompletion(session, invocationId);
         }
@@ -486,29 +529,209 @@ class MultiplayerHubActions {
         if (invocationId != null) hub.sendVoidCompletion(session, invocationId);
     }
 
+    private void handleSendMatchRequest(ClientSession session, String invocationId,
+                                        MessageUnpacker unpacker, int argCount) throws IOException {
+        Room room = multiplayerManager.getRoom(session.currentRoomId);
+        if (room != null && room.users.containsKey(session.userId) && argCount > 0 && unpacker.hasNext()) {
+            try {
+                Value v = unpacker.unpackValue();
+                if (v.isArrayValue() && v.asArrayValue().size() >= 1) {
+                    ArrayValue union = v.asArrayValue();
+                    Value tagVal = union.get(0);
+                    Value payload = union.size() > 1 ? union.get(1) : null;
+                    int tag = tagVal.isIntegerValue() ? tagVal.asIntegerValue().asInt() : -1;
+                    String tagName = tagVal.isStringValue() ? tagVal.asStringValue().asString() : "";
+
+                    if (tag == 0 || "ChangeTeamRequest".equalsIgnoreCase(tagName)) {
+                        RoomUser u = room.users.get(session.userId);
+                        if (u != null && room.settings.matchType == 2) {
+                            int team = (u.team + 1) % 2;
+                            if (payload != null && payload.isArrayValue() && payload.asArrayValue().size() > 0
+                                    && payload.asArrayValue().get(0).isIntegerValue()) {
+                                int requested = payload.asArrayValue().get(0).asIntegerValue().asInt();
+                                if (requested == 0 || requested == 1) team = requested;
+                            }
+                            u.team = team;
+                            final int finalTeam = team;
+                            hub.broadcastToRoom(room, "MatchUserStateChanged", 2, packer -> {
+                                packer.packInt(session.userId);
+                                packTeamVersusUserState(packer, finalTeam);
+                            });
+                        }
+                    } else if (tag == 1 || "StartMatchCountdownRequest".equalsIgnoreCase(tagName)) {
+                        if (isHostOrReferee(room, session.userId)) {
+                            long durationMs = 5000L;
+                            if (payload != null && payload.isArrayValue() && payload.asArrayValue().size() > 0
+                                    && payload.asArrayValue().get(0).isIntegerValue()) {
+                                durationMs = decodeDurationMs(payload.asArrayValue().get(0).asIntegerValue().asLong());
+                            }
+                            startCountdown(room, durationMs, "match_start");
+                        }
+                    } else if (tag == 2 || "StopCountdownRequest".equalsIgnoreCase(tagName)) {
+                        if (isHostOrReferee(room, session.userId)) {
+                            int cdId = -1;
+                            if (payload != null && payload.isArrayValue() && payload.asArrayValue().size() > 0
+                                    && payload.asArrayValue().get(0).isIntegerValue()) {
+                                cdId = payload.asArrayValue().get(0).asIntegerValue().asInt();
+                            }
+                            stopCountdown(room, cdId);
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                logger.debug("Failed to process SendMatchRequest: {}", e.getMessage());
+            }
+        }
+        if (invocationId != null) hub.sendVoidCompletion(session, invocationId);
+    }
+
+    private static long decodeDurationMs(long raw) {
+        if (raw <= 0) return 5000L;
+        if (raw >= 100_000L) return raw / 10_000L; // .NET TimeSpan ticks
+        if (raw >= 1000L) return raw; // milliseconds
+        return raw * 1000L; // seconds
+    }
+
+    Countdown startCountdown(Room room, long durationMs, String type) {
+        if (room == null) return null;
+        long clampedMs = Math.max(0L, durationMs);
+        int id = nextCountdownId.getAndIncrement();
+        long now = System.currentTimeMillis();
+        Countdown cd = new Countdown(id, clampedMs, now + clampedMs, type);
+        room.activeCountdowns.add(cd);
+
+        hub.broadcastToRoom(room, "MatchEvent", 1, packer -> {
+            // MatchEvent union tag 0 = CountdownStartedEvent
+            packer.packArrayHeader(2);
+            packer.packInt(0);
+            packer.packArrayHeader(1);
+            packCountdown(packer, cd, now);
+        });
+
+        ScheduledFuture<?> future = hub.scheduleCountdown(() -> onCountdownElapsed(room, cd), clampedMs);
+        countdownFutures.computeIfAbsent(room.roomId, k -> new ConcurrentHashMap<>()).put(id, future);
+        return cd;
+    }
+
+    boolean stopCountdown(Room room, int countdownId) {
+        if (room == null) return false;
+        Map<Integer, ScheduledFuture<?>> futures = countdownFutures.get(room.roomId);
+        List<Countdown> removed = new ArrayList<>();
+        for (Countdown cd : room.activeCountdowns) {
+            if (countdownId <= 0 || cd.id == countdownId) {
+                if (room.activeCountdowns.remove(cd)) {
+                    removed.add(cd);
+                    if (futures != null) {
+                        ScheduledFuture<?> f = futures.remove(cd.id);
+                        if (f != null) f.cancel(false);
+                    }
+                }
+            }
+        }
+        long now = System.currentTimeMillis();
+        for (Countdown cd : removed) {
+            hub.broadcastToRoom(room, "MatchEvent", 1, packer -> {
+                // MatchEvent union tag 1 = CountdownStoppedEvent
+                packer.packArrayHeader(2);
+                packer.packInt(1);
+                packer.packArrayHeader(1);
+                packCountdown(packer, cd, now);
+            });
+        }
+        return !removed.isEmpty();
+    }
+
+    private void onCountdownElapsed(Room room, Countdown cd) {
+        if (!room.activeCountdowns.remove(cd)) return;
+        Map<Integer, ScheduledFuture<?>> futures = countdownFutures.get(room.roomId);
+        if (futures != null) futures.remove(cd.id);
+
+        long now = System.currentTimeMillis();
+        hub.broadcastToRoom(room, "MatchEvent", 1, packer -> {
+            packer.packArrayHeader(2);
+            packer.packInt(1);
+            packer.packArrayHeader(1);
+            packCountdown(packer, cd, now);
+        });
+
+        if (room.state == RoomState.OPEN && !room.users.isEmpty()) {
+            triggerMatchStart(room, room.hostUserId);
+        }
+    }
+
+    void checkAutoStart(Room room) {
+        if (room == null || room.settings == null || room.settings.autoStartDurationMs <= 0) return;
+        if (room.state != RoomState.OPEN) return;
+
+        boolean allReady = !room.users.isEmpty() && allUsersReady(room);
+        boolean hasCountdown = !room.activeCountdowns.isEmpty();
+
+        if (allReady && !hasCountdown) {
+            startCountdown(room, room.settings.autoStartDurationMs, "match_start");
+        } else if (!allReady && hasCountdown) {
+            stopCountdown(room, -1);
+        }
+    }
+
+    private boolean allUsersReady(Room room) {
+        int participants = 0;
+        for (RoomUser u : room.users.values()) {
+            if (u.state == UserState.SPECTATING) continue;
+            participants++;
+            if (u.state != UserState.READY) return false;
+        }
+        return participants > 0;
+    }
+
+    private void triggerMatchStart(Room room, int initiatorUserId) {
+        stopCountdown(room, -1);
+        multiplayerManager.startMatch(room.roomId, initiatorUserId);
+
+        room.introSkipPassed = false;
+        for (RoomUser u : room.users.values()) {
+            u.votedToSkipIntro = false;
+            if (u.state != UserState.SPECTATING) {
+                u.state = UserState.WAITING_FOR_LOAD;
+                hub.broadcastToRoom(room, "UserStateChanged", 2, packer -> {
+                    packer.packInt(u.userId);
+                    packer.packInt(UserState.WAITING_FOR_LOAD.value);
+                });
+            }
+        }
+
+        hub.broadcastToRoom(room, "RoomStateChanged", 1, packer -> packer.packInt(RoomState.WAITING_FOR_LOAD.value));
+        hub.broadcastToRoom(room, "LoadRequested", 0, null);
+    }
+
     private void handleStartMatch(ClientSession session, String invocationId) {
         Room room = multiplayerManager.getRoom(session.currentRoomId);
         if (room != null) {
-            multiplayerManager.startMatch(room.roomId, session.userId);
             if (invocationId != null) hub.sendVoidCompletion(session, invocationId);
-
-            room.introSkipPassed = false;
-            for (RoomUser u : room.users.values()) {
-                u.votedToSkipIntro = false;
-                if (u.state != UserState.SPECTATING) {
-                    u.state = UserState.WAITING_FOR_LOAD;
-                    hub.broadcastToRoom(room, "UserStateChanged", 2, packer -> {
-                        packer.packInt(u.userId);
-                        packer.packInt(UserState.WAITING_FOR_LOAD.value);
-                    });
-                }
-            }
-
-            hub.broadcastToRoom(room, "RoomStateChanged", 1, packer -> packer.packInt(RoomState.WAITING_FOR_LOAD.value));
-            hub.broadcastToRoom(room, "LoadRequested", 0, null);
+            triggerMatchStart(room, session.userId);
         } else if (invocationId != null) {
             hub.sendVoidCompletion(session, invocationId);
         }
+    }
+
+    private void handleAbortGameplay(ClientSession session, String invocationId) {
+        Room room = multiplayerManager.getRoom(session.currentRoomId);
+        if (room != null && room.users.containsKey(session.userId)) {
+            if (room.hostUserId == session.userId) {
+                handleAbortMatch(session, invocationId);
+                return;
+            }
+            multiplayerManager.changeUserState(room.roomId, session.userId, UserState.IDLE);
+            hub.broadcastToRoom(room, "UserStateChanged", 2, packer -> {
+                packer.packInt(session.userId);
+                packer.packInt(UserState.IDLE.value);
+            });
+            hub.sendInvocation(session, "GameplayAborted", 1, packer -> packer.packInt(0));
+            if (allFinishedGameplay(room) && room.state != RoomState.OPEN) {
+                room.state = RoomState.OPEN;
+                hub.broadcastToRoom(room, "RoomStateChanged", 1, packer -> packer.packInt(RoomState.OPEN.value));
+            }
+        }
+        if (invocationId != null) hub.sendVoidCompletion(session, invocationId);
     }
 
     private void handleAbortMatch(ClientSession session, String invocationId) {
@@ -592,6 +815,12 @@ class MultiplayerHubActions {
         } else if (room.state == RoomState.PLAYING && !room.users.isEmpty()) {
             if (allFinishedGameplay(room)) completeGameplay(room);
             else checkVoteToSkipIntro(room);
+        } else {
+            checkAutoStart(room);
+        }
+        if (room.users.isEmpty()) {
+            stopCountdown(room, -1);
+            countdownFutures.remove(room.roomId);
         }
     }
 

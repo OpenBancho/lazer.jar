@@ -279,12 +279,11 @@ public class SoloScoreHandler {
         rank = sim.grade;
         pp = sim.pp;
 
-        ScoreRepository.ScoreSubmitResult submitResult = databaseManager.scores().submitScore(
+        ScoreRepository.ScoreSubmitResult submitResult = databaseManager.scores().submitValidatedScore(
                 user.id,
-                beatmapId,
+                beatmap,
                 effectiveMode,
                 totalScore,
-                totalScoreWithoutMods,
                 accuracy,
                 maxCombo,
                 pp,
@@ -408,14 +407,28 @@ public class SoloScoreHandler {
             } catch (NumberFormatException ignored) {}
         }
 
-        List<ScoreRecord> scores = databaseManager.scores().findBeatmapLeaderboard(beatmapId, mode, limit);
+        String type = ctx.queryParam("type");
+        if (type == null || type.isBlank()) type = "global";
+
+        List<String> modParams = ctx.queryParams("mods[]");
+        if (modParams.isEmpty()) modParams = ctx.queryParams("mods");
+        Integer modsFilter = modParams.isEmpty() ? null : UserResponseBuilder.modsToInt(modParams);
+
+        String legacyParam = ctx.queryParam("legacy_only");
+        boolean legacyOnly = "1".equals(legacyParam) || "true".equalsIgnoreCase(legacyParam);
+
+        User user = authenticate(ctx);
+        Integer viewerId = user != null ? user.id : null;
+        String viewerCountry = user != null ? user.country : null;
+
+        List<ScoreRecord> scores = databaseManager.scores().findBeatmapLeaderboard(
+                beatmapId, mode, limit, type, viewerId, viewerCountry, modsFilter, legacyOnly);
         List<Map<String, Object>> scoreList = new ArrayList<>();
         for (ScoreRecord sc : scores) {
             scoreList.add(UserResponseBuilder.formatScore(sc, config));
         }
 
         Map<String, Object> userScoreMap = null;
-        User user = authenticate(ctx);
         if (user != null) {
             ScoreRecord userSc = databaseManager.scores().findUserBeatmapScore(beatmapId, user.id, mode);
             if (userSc != null) {

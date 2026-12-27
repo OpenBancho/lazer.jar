@@ -124,6 +124,10 @@ public final class WebSpectate {
         keepalive.scheduleAtFixedRate(this::heartbeat, 15, 15, TimeUnit.SECONDS);
     }
 
+    public void shutdown() {
+        keepalive.shutdownNow();
+    }
+
     // ------------------------------------------------------------------ HTTP
 
     /** {@code GET /api/v1/spectate/stream?id=} */

@@ -89,9 +89,32 @@ public class MultiplayerRoomData {
         public Integer beatmapId = null;
         public boolean votedToSkipIntro = false;
         public int role = 0; // 0 = None, 1 = Referee
+        public int team = 0; // 0 = Red, 1 = Blue (TeamVersus)
 
         public RoomUser(int userId) {
             this.userId = userId;
+        }
+    }
+
+    public static class Countdown {
+        public final int id;
+        public final long timeRemainingMs;
+        public final long endsAtMs;
+        public final String type; // "match_start", "force_start", "server_shutting_down"
+
+        public Countdown(int id, long timeRemainingMs, long endsAtMs, String type) {
+            this.id = id;
+            this.timeRemainingMs = timeRemainingMs;
+            this.endsAtMs = endsAtMs;
+            this.type = (type != null && !type.isBlank()) ? type : "match_start";
+        }
+
+        public int typeTag() {
+            return switch (type) {
+                case "force_start" -> 1;
+                case "server_shutting_down" -> 2;
+                default -> 0;
+            };
         }
     }
 
@@ -123,6 +146,7 @@ public class MultiplayerRoomData {
         public int hostUserId;
         public final Map<Integer, RoomUser> users = new ConcurrentHashMap<>();
         public final List<PlaylistItem> playlist = new CopyOnWriteArrayList<>();
+        public final List<Countdown> activeCountdowns = new CopyOnWriteArrayList<>();
         public int channelId;
         public final Set<Integer> recentParticipants = Collections.newSetFromMap(new ConcurrentHashMap<>());
         public Integer duration = null; // in minutes (for playlist rooms)

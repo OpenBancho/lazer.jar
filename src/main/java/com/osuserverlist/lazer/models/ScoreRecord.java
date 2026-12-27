@@ -9,6 +9,7 @@ public class ScoreRecord {
     public float acc;
     public int maxCombo;
     public int mods;
+    public String lazerModsJson;
     public int n300;
     public int n100;
     public int n50;

@@ -167,6 +167,28 @@ public class ProfileExtras {
             }
             Object rh = root.get("rank_history");
             if (rh instanceof Map<?, ?> m) ((Map<String, Object>) m).put("data", ranks);
+
+            // Earned medals / achievements (shared with bancho.jar)
+            List<Map<String, Object>> achievements = new ArrayList<>();
+            String fallbackAchievedAt = java.time.format.DateTimeFormatter.ISO_INSTANT.format(
+                    java.time.Instant.ofEpochSecond(Math.max(user.creationTime, 0)));
+            try (PreparedStatement st = conn.prepareStatement("SELECT achid, achieved_at FROM user_achievements WHERE userid = ? ORDER BY achid")) {
+                st.setInt(1, user.id);
+                try (ResultSet rs = st.executeQuery()) {
+                    while (rs.next()) {
+                        Map<String, Object> item = new LinkedHashMap<>();
+                        item.put("achievement_id", rs.getInt("achid"));
+                        Timestamp ts = rs.getTimestamp("achieved_at");
+                        item.put("achieved_at", ts != null
+                                ? java.time.format.DateTimeFormatter.ISO_INSTANT.format(ts.toInstant())
+                                : fallbackAchievedAt);
+                        achievements.add(item);
+                    }
+                }
+            } catch (SQLException e) {
+                logger.debug("Could not load user_achievements for {}: {}", user.id, e.getMessage());
+            }
+            root.put("user_achievements", achievements);
         }
     }
 

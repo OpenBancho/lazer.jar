@@ -221,7 +221,7 @@ public class RoomHandler implements Handler {
 
         Room room = multiplayerManager.joinRoom(roomId, authUserId, password);
         if (room == null) {
-            ctx.status(403).json(Map.of("error", "Cannot join room (incorrect password or room closed)"));
+            ctx.status(403).json(Map.of("error", "Cannot join room (incorrect password, room full, or room closed)"));
             return;
         }
 
@@ -442,6 +442,110 @@ public class RoomHandler implements Handler {
         ctx.json(resp);
     }
 
+    /** GET /api/v2/rooms/{room_id}/playlist/{playlist_id}/scores/users/{user_id} */
+    public void handleGetUserPlaylistScore(@NotNull Context ctx) {
+        long roomId = RoomResponseMapper.parseLongSafe(ctx.pathParam("room_id"));
+        long playlistItemId = RoomResponseMapper.parseLongSafe(ctx.pathParam("playlist_id"));
+        String userKey = ctx.pathParam("user_id");
+
+        Room room = multiplayerManager.getRoom(roomId);
+        if (room == null) {
+            ctx.status(404).json(Map.of("error", "Room not found"));
+            return;
+        }
+        User target = authService.publicUser(ctx, userKey);
+        if (target == null) {
+            ctx.status(404).json(Map.of("error", "User not found"));
+            return;
+        }
+
+        List<Map<String, Object>> scores = multiplayerManager.getPlaylistScores(roomId, playlistItemId);
+        for (int i = 0; i < scores.size(); i++) {
+            Map<String, Object> sc = scores.get(i);
+            if (scoreUserId(sc) == target.id) {
+                Map<String, Object> indexed = new LinkedHashMap<>();
+                indexed.put("position", i + 1);
+                indexed.put("score", sc);
+                ctx.status(200).json(indexed);
+                return;
+            }
+        }
+        ctx.status(404).json(Map.of("error", "Score not found"));
+    }
+
+    /** GET /api/v2/rooms/{room_id}/playlist/{playlist_id}/scores/{score_id}/around */
+    public void handleGetPlaylistScoresAround(@NotNull Context ctx) {
+        long roomId = RoomResponseMapper.parseLongSafe(ctx.pathParam("room_id"));
+        long playlistItemId = RoomResponseMapper.parseLongSafe(ctx.pathParam("playlist_id"));
+        long scoreId = RoomResponseMapper.parseLongSafe(ctx.pathParam("score_id"));
+
+        Room room = multiplayerManager.getRoom(roomId);
+        if (room == null) {
+            ctx.status(404).json(Map.of("error", "Room not found"));
+            return;
+        }
+
+        int limit = 2;
+        String limitParam = ctx.queryParam("limit");
+        if (limitParam != null && !limitParam.isBlank()) {
+            try {
+                limit = Math.max(1, Math.min(Integer.parseInt(limitParam.trim()), 25));
+            } catch (NumberFormatException ignored) {}
+        }
+
+        List<Map<String, Object>> scores = multiplayerManager.getPlaylistScores(roomId, playlistItemId);
+        Map<String, Object> resp = sliceAround(scores, scoreId, limit);
+        if (resp == null) {
+            ctx.status(404).json(Map.of("error", "Score not found"));
+            return;
+        }
+        ctx.status(200).json(resp);
+    }
+
+    public static Map<String, Object> sliceAround(List<Map<String, Object>> scores, long scoreId, int sideLimit) {
+        int idx = -1;
+        for (int i = 0; i < scores.size(); i++) {
+            Object idObj = scores.get(i).get("id");
+            if (idObj instanceof Number n && n.longValue() == scoreId) {
+                idx = i;
+                break;
+            }
+        }
+        if (idx < 0) return null;
+
+        int side = Math.max(1, sideLimit);
+        int higherFrom = Math.max(0, idx - side);
+        int lowerTo = Math.min(scores.size(), idx + 1 + side);
+
+        List<Map<String, Object>> higherScores = new ArrayList<>(scores.subList(higherFrom, idx));
+        List<Map<String, Object>> lowerScores = new ArrayList<>(scores.subList(idx + 1, lowerTo));
+
+        Map<String, Object> higher = new LinkedHashMap<>();
+        higher.put("scores", higherScores);
+        higher.put("total", idx);
+        higher.put("cursor", null);
+        higher.put("params", Map.of("limit", side, "sort", "score_desc"));
+
+        Map<String, Object> lower = new LinkedHashMap<>();
+        lower.put("scores", lowerScores);
+        lower.put("total", scores.size() - idx - 1);
+        lower.put("cursor", null);
+        lower.put("params", Map.of("limit", side, "sort", "score_desc"));
+
+        Map<String, Object> resp = new LinkedHashMap<>();
+        resp.put("position", idx + 1);
+        resp.put("score_id", scoreId);
+        resp.put("higher", higher);
+        resp.put("lower", lower);
+        return resp;
+    }
+
+    private static int scoreUserId(Map<String, Object> score) {
+        if (score.get("user") instanceof Map<?, ?> uMap && uMap.get("id") instanceof Number n) return n.intValue();
+        if (score.get("user_id") instanceof Number n) return n.intValue();
+        return -1;
+    }
+
     public void handleCreateScoreToken(@NotNull Context ctx) {
         int userId = resolveUserId(ctx);
         if (userId <= 0) {
@@ -465,6 +569,15 @@ public class RoomHandler implements Handler {
         if (hasPassword && !room.users.containsKey(userId)) {
             ctx.status(403).json(Map.of("error", "Join the room first"));
             return;
+        }
+
+        // Enforce maxAttempts before issuing a score token
+        if (room.maxAttempts != null && room.maxAttempts > 0) {
+            RoomUserAttemptStats stats = multiplayerManager.getUserRoomAttempts(roomId, userId);
+            if (stats != null && stats.attempts >= room.maxAttempts) {
+                ctx.status(403).json(Map.of("error", "Maximum attempts reached"));
+                return;
+            }
         }
 
         PlaylistItem item = null;
@@ -520,6 +633,15 @@ public class RoomHandler implements Handler {
             return;
         }
 
+        Room room = multiplayerManager.getRoom(roomId);
+        if (room != null && room.maxAttempts != null && room.maxAttempts > 0) {
+            RoomUserAttemptStats stats = multiplayerManager.getUserRoomAttempts(roomId, userId);
+            if (stats != null && stats.attempts >= room.maxAttempts) {
+                ctx.status(403).json(Map.of("error", "Maximum attempts reached"));
+                return;
+            }
+        }
+
         Map<String, Object> body;
         try {
             body = mapper.readValue(ctx.body(), Map.class);
@@ -527,6 +649,8 @@ public class RoomHandler implements Handler {
             ctx.status(400).json(Map.of("error", "Malformed score submission body"));
             return;
         }
+
+        String bodySha256 = sha256Hex(ctx.bodyAsBytes());
 
         long totalScore = RoomResponseMapper.getLong(body, "total_score", 0L);
         long totalScoreWithoutMods = RoomResponseMapper.getLong(body, "total_score_without_mods", totalScore);
@@ -539,6 +663,22 @@ public class RoomHandler implements Handler {
 
         List<Object> modsList = (List<Object>) body.get("mods");
         if (modsList == null) modsList = Collections.emptyList();
+
+        if (room != null) {
+            PlaylistItem matchedItem = null;
+            for (PlaylistItem it : room.playlist) {
+                if (it.id == playlistItemId) { matchedItem = it; break; }
+            }
+            if (matchedItem == null) matchedItem = room.getCurrentPlaylistItem();
+            if (matchedItem != null && !matchedItem.freestyle) {
+                String modError = validatePlaylistMods(matchedItem, modsList);
+                if (modError != null) {
+                    ctx.status(400).json(Map.of("error", modError));
+                    return;
+                }
+            }
+        }
+
         int modsBitmask = UserResponseBuilder.modsToInt(modsList);
 
         if (!UserResponseBuilder.isScoreRankedForPp(modsList, modsBitmask, rulesetId)) {
@@ -619,12 +759,11 @@ public class RoomHandler implements Handler {
         rank = sim.grade;
         pp = sim.pp;
 
-        ScoreRepository.ScoreSubmitResult submitResult = databaseManager.scores().submitScore(
+        ScoreRepository.ScoreSubmitResult submitResult = databaseManager.scores().submitValidatedScore(
                 user.id,
-                token.beatmapId,
+                beatmap,
                 effectiveMode,
                 totalScore,
-                totalScoreWithoutMods,
                 accuracy,
                 maxCombo,
                 pp,
@@ -644,6 +783,19 @@ public class RoomHandler implements Handler {
         }
 
         long scoreId = submitResult.score.id;
+
+        String replayMd5 = beatmap != null && beatmap.md5 != null ? beatmap.md5 : token.beatmapHash;
+        if (replayMd5 != null && !replayMd5.isBlank()) {
+            com.osuserverlist.lazer.replay.ReplayStore.onScoreSaved(tokenId,
+                    new com.osuserverlist.lazer.replay.ReplayStore.ScoreInfo(
+                            scoreId, user.id, user.name, replayMd5, effectiveMode,
+                            n300, n100, n50, ngeki, nkatu, nmiss,
+                            submitResult.score.score, maxCombo,
+                            nmiss == 0 && maxCombo > 0 && beatmap != null && maxCombo >= beatmap.maxCombo,
+                            modsBitmask, System.currentTimeMillis()));
+        }
+        databaseManager.plugins().scoreSaved(new com.osuserverlist.lazer.plugin.api.ScoreSavedEvent(
+                tokenId, user.id, user.name, token.beatmapId, bodySha256, scoreId));
 
         Map<String, Object> scoreMap = new LinkedHashMap<>();
         scoreMap.put("id", scoreId);
@@ -712,5 +864,48 @@ public class RoomHandler implements Handler {
 
     public static String toApiCategory(String category) {
         return RoomResponseMapper.toApiCategory(category);
+    }
+
+    static String validatePlaylistMods(PlaylistItem item, List<?> submittedMods) {
+        Set<String> required = extractAcronyms(item.requiredMods);
+        Set<String> allowed = extractAcronyms(item.allowedMods);
+        Set<String> submitted = extractAcronyms(submittedMods);
+
+        for (String req : required) {
+            if (!submitted.contains(req)) {
+                return "Missing required mod: " + req;
+            }
+        }
+        if (!required.isEmpty() || !allowed.isEmpty()) {
+            for (String sub : submitted) {
+                if (!required.contains(sub) && !allowed.contains(sub)) {
+                    return "Disallowed mod: " + sub;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static Set<String> extractAcronyms(List<?> mods) {
+        Set<String> out = new HashSet<>();
+        if (mods == null) return out;
+        for (Object m : mods) {
+            String ac = null;
+            if (m instanceof Map<?, ?> map && map.get("acronym") != null) {
+                ac = map.get("acronym").toString();
+            } else if (m instanceof String s) {
+                ac = s;
+            }
+            if (ac != null && !ac.isBlank()) out.add(ac.toUpperCase(Locale.ROOT).trim());
+        }
+        return out;
+    }
+
+    private static String sha256Hex(byte[] data) {
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(data));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 }

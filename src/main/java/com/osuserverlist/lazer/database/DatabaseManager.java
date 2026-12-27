@@ -87,7 +87,10 @@ public class DatabaseManager {
             this.dataSource = new HikariDataSource(hikariConfig);
             logger.info("Connected to MySQL database [{}] at {}:{}", config.dbName, config.dbHost, config.dbPort);
             ensureLazerScoreColumn();
+            ensureLazerModsColumn();
             ensureScorePinsTable();
+            ensureNotificationsTable();
+            ensureUserAchievementsTimestamp();
         } catch (Exception e) {
             logger.error("Failed to connect to MySQL database: {}", e.getMessage());
             throw new IllegalStateException("Failed to initialize MySQL database", e);
@@ -123,6 +126,22 @@ public class DatabaseManager {
         }
     }
 
+    private void ensureLazerModsColumn() {
+        try (Connection conn = getConnection();
+             Statement stmt = conn.createStatement()) {
+            DatabaseMetaData meta = conn.getMetaData();
+            try (ResultSet rs = meta.getColumns(conn.getCatalog(), null, "scores", "lazer_mods")) {
+                if (!rs.next()) {
+                    logger.info("Adding 'lazer_mods' column to scores table...");
+                    stmt.executeUpdate("ALTER TABLE scores ADD COLUMN lazer_mods TEXT NULL");
+                    logger.info("'lazer_mods' column added successfully.");
+                }
+            }
+        } catch (Exception e) {
+            logger.warn("Could not check/add lazer_mods column: {}", e.getMessage());
+        }
+    }
+
     private void ensureScorePinsTable() {
         String sql = "CREATE TABLE IF NOT EXISTS score_pins (" +
                 "score_id BIGINT NOT NULL PRIMARY KEY, " +
@@ -134,6 +153,39 @@ public class DatabaseManager {
             stmt.executeUpdate(sql);
         } catch (SQLException e) {
             logger.warn("Could not check/create score_pins table: {}", e.getMessage());
+        }
+    }
+
+    private void ensureNotificationsTable() {
+        String sql = "CREATE TABLE IF NOT EXISTS lazer_notifications (" +
+                "id BIGINT AUTO_INCREMENT PRIMARY KEY, " +
+                "user_id INT NOT NULL, " +
+                "name VARCHAR(64) NOT NULL, " +
+                "category VARCHAR(32) NOT NULL DEFAULT 'system', " +
+                "details_json TEXT NOT NULL, " +
+                "is_read TINYINT(1) NOT NULL DEFAULT 0, " +
+                "created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, " +
+                "INDEX idx_lazer_notif_user (user_id, is_read, id)) DEFAULT CHARSET=utf8mb4";
+        try (Connection conn = getConnection(); Statement stmt = conn.createStatement()) {
+            stmt.executeUpdate(sql);
+        } catch (SQLException e) {
+            logger.warn("Could not check/create lazer_notifications table: {}", e.getMessage());
+        }
+    }
+
+    private void ensureUserAchievementsTimestamp() {
+        try (Connection conn = getConnection();
+             Statement stmt = conn.createStatement()) {
+            DatabaseMetaData meta = conn.getMetaData();
+            try (ResultSet rs = meta.getColumns(conn.getCatalog(), null, "user_achievements", "achieved_at")) {
+                if (!rs.next()) {
+                    logger.info("Adding 'achieved_at' column to user_achievements table...");
+                    stmt.executeUpdate("ALTER TABLE user_achievements ADD COLUMN achieved_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP");
+                    logger.info("'achieved_at' column added successfully.");
+                }
+            }
+        } catch (Exception e) {
+            logger.warn("Could not check/add user_achievements.achieved_at column: {}", e.getMessage());
         }
     }
 }

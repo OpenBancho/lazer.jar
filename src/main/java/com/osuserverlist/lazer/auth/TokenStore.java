@@ -10,6 +10,7 @@ import redis.clients.jedis.JedisPoolConfig;
 import java.security.SecureRandom;
 import java.util.Base64;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class TokenStore {
@@ -19,6 +20,8 @@ public class TokenStore {
     private JedisPool jedisPool;
     private final Map<String, TokenData> memoryAccessTokens = new ConcurrentHashMap<>();
     private final Map<String, TokenData> memoryRefreshTokens = new ConcurrentHashMap<>();
+    private final Map<Integer, Set<String>> memoryUserAccessTokens = new ConcurrentHashMap<>();
+    private final Map<Integer, Set<String>> memoryUserRefreshTokens = new ConcurrentHashMap<>();
 
     public static class TokenData {
         public final int userId;
@@ -140,17 +143,112 @@ public class TokenStore {
                         "scope", data.scope
                 ));
                 jedis.expire(refreshKey, expiresIn * 30);
+
+                String userAccessKey = "bjar:oauth:user:" + userId + ":access";
+                String userRefreshKey = "bjar:oauth:user:" + userId + ":refresh";
+                jedis.sadd(userAccessKey, accessToken);
+                jedis.expire(userAccessKey, expiresIn);
+                jedis.sadd(userRefreshKey, refreshToken);
+                jedis.expire(userRefreshKey, expiresIn * 30);
             } catch (Exception e) {
                 logger.warn("Failed to write token to Redis, falling back to memory: {}", e.getMessage());
-                memoryAccessTokens.put(accessToken, data);
-                memoryRefreshTokens.put(refreshToken, data);
+                putMemoryToken(userId, accessToken, refreshToken, data);
             }
         } else {
-            memoryAccessTokens.put(accessToken, data);
-            memoryRefreshTokens.put(refreshToken, data);
+            putMemoryToken(userId, accessToken, refreshToken, data);
         }
 
         return new TokenPair(accessToken, refreshToken, expiresIn);
+    }
+
+    private void putMemoryToken(int userId, String accessToken, String refreshToken, TokenData data) {
+        memoryAccessTokens.put(accessToken, data);
+        memoryRefreshTokens.put(refreshToken, data);
+        memoryUserAccessTokens.computeIfAbsent(userId, k -> ConcurrentHashMap.newKeySet()).add(accessToken);
+        memoryUserRefreshTokens.computeIfAbsent(userId, k -> ConcurrentHashMap.newKeySet()).add(refreshToken);
+    }
+
+    public boolean revokeAccessToken(String accessToken) {
+        if (accessToken == null || accessToken.isBlank()) return false;
+        String token = accessToken.trim();
+        boolean removed = false;
+        if (jedisPool != null) {
+            try (Jedis jedis = jedisPool.getResource()) {
+                String key = "bjar:oauth:access:" + token;
+                String userIdStr = jedis.hget(key, "userId");
+                if (jedis.del(key) > 0) {
+                    removed = true;
+                    if (userIdStr != null) {
+                        jedis.srem("bjar:oauth:user:" + userIdStr + ":access", token);
+                    }
+                }
+            } catch (Exception e) {
+                logger.debug("Redis revokeAccessToken failed: {}", e.getMessage());
+            }
+        }
+        TokenData data = memoryAccessTokens.remove(token);
+        if (data != null) {
+            removed = true;
+            Set<String> set = memoryUserAccessTokens.get(data.userId);
+            if (set != null) set.remove(token);
+        }
+        return removed;
+    }
+
+    public boolean revokeRefreshToken(String refreshToken) {
+        if (refreshToken == null || refreshToken.isBlank()) return false;
+        String token = refreshToken.trim();
+        boolean removed = false;
+        if (jedisPool != null) {
+            try (Jedis jedis = jedisPool.getResource()) {
+                String key = "bjar:oauth:refresh:" + token;
+                String userIdStr = jedis.hget(key, "userId");
+                if (jedis.del(key) > 0) {
+                    removed = true;
+                    if (userIdStr != null) {
+                        jedis.srem("bjar:oauth:user:" + userIdStr + ":refresh", token);
+                    }
+                }
+            } catch (Exception e) {
+                logger.debug("Redis revokeRefreshToken failed: {}", e.getMessage());
+            }
+        }
+        TokenData data = memoryRefreshTokens.remove(token);
+        if (data != null) {
+            removed = true;
+            Set<String> set = memoryUserRefreshTokens.get(data.userId);
+            if (set != null) set.remove(token);
+        }
+        return removed;
+    }
+
+    public void revokeUser(int userId) {
+        if (userId <= 0) return;
+        if (jedisPool != null) {
+            try (Jedis jedis = jedisPool.getResource()) {
+                String userAccessKey = "bjar:oauth:user:" + userId + ":access";
+                String userRefreshKey = "bjar:oauth:user:" + userId + ":refresh";
+                Set<String> accessTokens = jedis.smembers(userAccessKey);
+                if (accessTokens != null) {
+                    for (String t : accessTokens) jedis.del("bjar:oauth:access:" + t);
+                }
+                Set<String> refreshTokens = jedis.smembers(userRefreshKey);
+                if (refreshTokens != null) {
+                    for (String t : refreshTokens) jedis.del("bjar:oauth:refresh:" + t);
+                }
+                jedis.del(userAccessKey, userRefreshKey);
+            } catch (Exception e) {
+                logger.debug("Redis revokeUser failed for {}: {}", userId, e.getMessage());
+            }
+        }
+        Set<String> memAccess = memoryUserAccessTokens.remove(userId);
+        if (memAccess != null) {
+            for (String t : memAccess) memoryAccessTokens.remove(t);
+        }
+        Set<String> memRefresh = memoryUserRefreshTokens.remove(userId);
+        if (memRefresh != null) {
+            for (String t : memRefresh) memoryRefreshTokens.remove(t);
+        }
     }
 
     public TokenData resolve(String accessToken) {
@@ -185,6 +283,11 @@ public class TokenStore {
     }
 
     public TokenPair refresh(String refreshToken) {
+        return refresh(refreshToken, null, null);
+    }
+
+    /** Consumes the refresh token and issues a new pair, using fresh username/privileges when provided. */
+    public TokenPair refresh(String refreshToken, String freshUsername, Integer freshPrivileges) {
         if (refreshToken == null || refreshToken.isBlank()) return null;
 
         TokenData data = null;
@@ -199,6 +302,7 @@ public class TokenStore {
                     String scope = map.getOrDefault("scope", "*");
                     data = new TokenData(userId, username, priv, scope, 0);
                     jedis.del(refreshKey);
+                    jedis.srem("bjar:oauth:user:" + userId + ":refresh", refreshToken);
                 }
             } catch (Exception e) {
                 logger.debug("Redis refresh failed: {}", e.getMessage());
@@ -207,10 +311,16 @@ public class TokenStore {
 
         if (data == null) {
             data = memoryRefreshTokens.remove(refreshToken);
+            if (data != null) {
+                Set<String> set = memoryUserRefreshTokens.get(data.userId);
+                if (set != null) set.remove(refreshToken);
+            }
         }
 
         if (data != null) {
-            return issue(data.userId, data.username, data.privileges, data.scope);
+            String username = freshUsername != null ? freshUsername : data.username;
+            int privileges = freshPrivileges != null ? freshPrivileges : data.privileges;
+            return issue(data.userId, username, privileges, data.scope);
         }
 
         return null;

@@ -18,4 +18,5 @@ public class BeatmapRecord {
     public float od;
     public float hp;
     public float diff;
+    public int plays;
 }

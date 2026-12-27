@@ -136,6 +136,7 @@ public class NotificationHub {
 
     public void broadcastChatMessage(Map<String, Object> messageMap, java.util.function.IntPredicate canReceive) {
         if (messageMap == null) return;
+        int senderId = messageMap.get("sender_id") instanceof Number n ? n.intValue() : -1;
         List<Object> users = new ArrayList<>();
         if (messageMap.containsKey("sender") && messageMap.get("sender") != null) {
             users.add(messageMap.get("sender"));
@@ -146,9 +147,67 @@ public class NotificationHub {
 
         Set<WsContext> seen = Collections.newSetFromMap(new IdentityHashMap<>());
         for (NotificationSession s : sessions.values()) {
-            if (s.listeningChat && s.userId > 0 && canReceive.test(s.userId) && s.ws != null && seen.add(s.ws)) {
+            if (!s.listeningChat || s.userId <= 0 || s.ws == null) continue;
+            if (!canReceive.test(s.userId)) continue;
+            if (senderId > 0 && senderId != s.userId && databaseManager != null) {
+                try {
+                    if (databaseManager.users().findBlockedUserIds(s.userId).contains(senderId)) continue;
+                } catch (Exception ignored) {}
+            }
+            if (seen.add(s.ws)) {
                 sendEvent(s, "chat.message.new", data);
             }
+        }
+    }
+
+    public void sendSilence(int userId, long untilEpochSec) {
+        if (userId <= 0) return;
+        Set<NotificationSession> set = userSessions.get(userId);
+        if (set == null) return;
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("user_id", userId);
+        data.put("until", untilEpochSec);
+        for (NotificationSession s : set) {
+            sendEvent(s, "chat.silence", data);
+        }
+    }
+
+    public void broadcastAnnouncement(String message) {
+        if (message == null || message.isBlank()) return;
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("message", message);
+        Set<WsContext> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (NotificationSession s : sessions.values()) {
+            if (s.ws != null && seen.add(s.ws)) {
+                sendEvent(s, "server.alert", data);
+            }
+        }
+    }
+
+    public void sendNotification(int userId, Map<String, Object> notification) {
+        if (userId <= 0 || notification == null) return;
+        Set<NotificationSession> set = userSessions.get(userId);
+        if (set == null) return;
+        for (NotificationSession s : set) {
+            sendEvent(s, "notification.new", notification);
+        }
+    }
+
+    public Set<Integer> getConnectedUserIds() {
+        return new HashSet<>(userSessions.keySet());
+    }
+
+    public void disconnectUser(int userId, boolean sendLogout) {
+        Set<NotificationSession> set = userSessions.remove(userId);
+        if (set == null) return;
+        for (NotificationSession s : set) {
+            if (sendLogout) {
+                sendEvent(s, "logout", Collections.emptyMap());
+            }
+            sessions.remove(s.ws.sessionId());
+            try {
+                s.ws.closeSession(4401, "Account restricted");
+            } catch (Exception ignored) {}
         }
     }
 

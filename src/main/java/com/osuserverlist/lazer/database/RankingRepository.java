@@ -124,6 +124,10 @@ public class RankingRepository {
     }
 
     public List<RankingUserRecord> findRankings(int mode, String type, String country, int page, int pageSize) {
+        return findRankings(mode, type, country, null, page, pageSize);
+    }
+
+    public List<RankingUserRecord> findRankings(int mode, String type, String country, Integer friendsOfUserId, int page, int pageSize) {
         StringBuilder sql = new StringBuilder("""
                 SELECT u.id AS user_id, u.name AS user_name, u.safe_name, u.country AS user_country,
                        u.donor_end, u.creation_time, u.latest_activity, u.custom_banner, u.priv,
@@ -139,6 +143,10 @@ public class RankingRepository {
         boolean hasCountry = country != null && !country.isBlank();
         if (hasCountry) {
             sql.append(" AND UPPER(u.country) = UPPER(?) ");
+        }
+        boolean hasFriendsFilter = friendsOfUserId != null && friendsOfUserId > 0;
+        if (hasFriendsFilter) {
+            sql.append(" AND (u.id = ? OR u.id IN (SELECT user2 FROM relationships WHERE user1 = ? AND type = 'friend')) ");
         }
 
         if ("score".equalsIgnoreCase(type) || "ranked_score".equalsIgnoreCase(type)) {
@@ -161,6 +169,10 @@ public class RankingRepository {
             stmt.setInt(p++, mode);
             if (hasCountry) {
                 stmt.setString(p++, country.trim());
+            }
+            if (hasFriendsFilter) {
+                stmt.setInt(p++, friendsOfUserId);
+                stmt.setInt(p++, friendsOfUserId);
             }
             stmt.setInt(p++, limit);
             stmt.setInt(p++, offset);
@@ -215,6 +227,10 @@ public class RankingRepository {
     }
 
     public int countRankings(int mode, String country) {
+        return countRankings(mode, country, null);
+    }
+
+    public int countRankings(int mode, String country, Integer friendsOfUserId) {
         StringBuilder sql = new StringBuilder("""
                 SELECT COUNT(*)
                 FROM stats s
@@ -225,12 +241,21 @@ public class RankingRepository {
         if (hasCountry) {
             sql.append(" AND UPPER(u.country) = UPPER(?) ");
         }
+        boolean hasFriendsFilter = friendsOfUserId != null && friendsOfUserId > 0;
+        if (hasFriendsFilter) {
+            sql.append(" AND (u.id = ? OR u.id IN (SELECT user2 FROM relationships WHERE user1 = ? AND type = 'friend')) ");
+        }
 
         try (Connection conn = db.getConnection();
              PreparedStatement stmt = conn.prepareStatement(sql.toString())) {
-            stmt.setInt(1, mode);
+            int p = 1;
+            stmt.setInt(p++, mode);
             if (hasCountry) {
-                stmt.setString(2, country.trim());
+                stmt.setString(p++, country.trim());
+            }
+            if (hasFriendsFilter) {
+                stmt.setInt(p++, friendsOfUserId);
+                stmt.setInt(p++, friendsOfUserId);
             }
             try (ResultSet rs = stmt.executeQuery()) {
                 if (rs.next()) {

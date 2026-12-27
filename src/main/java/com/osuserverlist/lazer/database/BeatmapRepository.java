@@ -32,18 +32,58 @@ public class BeatmapRepository {
             .connectTimeout(Duration.ofMillis(1500))
             .build();
 
-    private final Map<Integer, BeatmapRecord> beatmapIdCache = new ConcurrentHashMap<>();
-    private final Map<String, BeatmapRecord> beatmapMd5Cache = new ConcurrentHashMap<>();
-    private final Map<Integer, List<BeatmapRecord>> beatmapSetCache = new ConcurrentHashMap<>();
+    private static final long CACHE_TTL_MS = 5L * 60 * 1000;
+
+    private record CacheEntry<T>(T value, long expiresAt) {
+        boolean isExpired(long now) { return now >= expiresAt; }
+    }
+
+    private final Map<Integer, CacheEntry<BeatmapRecord>> beatmapIdCache = new ConcurrentHashMap<>();
+    private final Map<String, CacheEntry<BeatmapRecord>> beatmapMd5Cache = new ConcurrentHashMap<>();
+    private final Map<Integer, CacheEntry<List<BeatmapRecord>>> beatmapSetCache = new ConcurrentHashMap<>();
 
     public BeatmapRepository(DatabaseManager db) {
         this.db = db;
     }
 
+    void putCache(BeatmapRecord bm) {
+        if (bm == null) return;
+        long exp = System.currentTimeMillis() + CACHE_TTL_MS;
+        if (bm.id > 0) beatmapIdCache.put(bm.id, new CacheEntry<>(bm, exp));
+        if (bm.md5 != null && !bm.md5.isBlank()) beatmapMd5Cache.put(bm.md5, new CacheEntry<>(bm, exp));
+    }
+
+    /** Invalidates cached beatmap and beatmapset entries (e.g. after a status change on bancho.jar). */
+    public void invalidate(String md5, int setId) {
+        if (md5 != null && !md5.isBlank()) {
+            CacheEntry<BeatmapRecord> entry = beatmapMd5Cache.remove(md5);
+            if (entry != null && entry.value() != null) {
+                if (entry.value().id > 0) beatmapIdCache.remove(entry.value().id);
+                if (entry.value().setId > 0) beatmapSetCache.remove(entry.value().setId);
+            }
+            beatmapIdCache.entrySet().removeIf(e -> e.getValue().value() != null && md5.equals(e.getValue().value().md5));
+        }
+        if (setId > 0) {
+            CacheEntry<List<BeatmapRecord>> setEntry = beatmapSetCache.remove(setId);
+            if (setEntry != null && setEntry.value() != null) {
+                for (BeatmapRecord bm : setEntry.value()) {
+                    if (bm.id > 0) beatmapIdCache.remove(bm.id);
+                    if (bm.md5 != null) beatmapMd5Cache.remove(bm.md5);
+                }
+            }
+            beatmapIdCache.entrySet().removeIf(e -> e.getValue().value() != null && e.getValue().value().setId == setId);
+            beatmapMd5Cache.entrySet().removeIf(e -> e.getValue().value() != null && e.getValue().value().setId == setId);
+        }
+    }
+
     public BeatmapRecord findBeatmapById(int id) {
         if (id <= 0) return null;
-        BeatmapRecord cached = beatmapIdCache.get(id);
-        if (cached != null) return cached;
+        long now = System.currentTimeMillis();
+        CacheEntry<BeatmapRecord> cached = beatmapIdCache.get(id);
+        if (cached != null) {
+            if (!cached.isExpired(now)) return cached.value();
+            beatmapIdCache.remove(id, cached);
+        }
 
         String sql = "SELECT * FROM maps WHERE id = ? LIMIT 1";
         try (Connection conn = db.getConnection();
@@ -52,10 +92,7 @@ public class BeatmapRepository {
             try (ResultSet rs = stmt.executeQuery()) {
                 if (rs.next()) {
                     BeatmapRecord bm = mapBeatmapRecord(rs);
-                    if (bm != null) {
-                        beatmapIdCache.put(bm.id, bm);
-                        if (bm.md5 != null) beatmapMd5Cache.put(bm.md5, bm);
-                    }
+                    putCache(bm);
                     return bm;
                 }
             }
@@ -67,8 +104,12 @@ public class BeatmapRepository {
 
     public BeatmapRecord findBeatmapByMd5(String md5) {
         if (md5 == null || md5.isBlank()) return null;
-        BeatmapRecord cached = beatmapMd5Cache.get(md5);
-        if (cached != null) return cached;
+        long now = System.currentTimeMillis();
+        CacheEntry<BeatmapRecord> cached = beatmapMd5Cache.get(md5);
+        if (cached != null) {
+            if (!cached.isExpired(now)) return cached.value();
+            beatmapMd5Cache.remove(md5, cached);
+        }
 
         String sql = "SELECT * FROM maps WHERE md5 = ? LIMIT 1";
         try (Connection conn = db.getConnection();
@@ -77,10 +118,7 @@ public class BeatmapRepository {
             try (ResultSet rs = stmt.executeQuery()) {
                 if (rs.next()) {
                     BeatmapRecord bm = mapBeatmapRecord(rs);
-                    if (bm != null) {
-                        beatmapMd5Cache.put(bm.md5, bm);
-                        if (bm.id > 0) beatmapIdCache.put(bm.id, bm);
-                    }
+                    putCache(bm);
                     return bm;
                 }
             }
@@ -90,10 +128,35 @@ public class BeatmapRepository {
         return fetchAndSaveBeatmap(0, md5);
     }
 
+    public BeatmapRecord findBeatmapByFilename(String filename) {
+        if (filename == null || filename.isBlank()) return null;
+        String sql = "SELECT * FROM maps WHERE filename = ? LIMIT 1";
+        try (Connection conn = db.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setString(1, filename.trim());
+            try (ResultSet rs = stmt.executeQuery()) {
+                if (rs.next()) {
+                    BeatmapRecord bm = mapBeatmapRecord(rs);
+                    putCache(bm);
+                    return bm;
+                }
+            }
+        } catch (SQLException e) {
+            logger.error("Error finding beatmap by filename {}: {}", filename, e.getMessage());
+        }
+        return null;
+    }
+
     public List<BeatmapRecord> findBeatmapsBySetId(int setId) {
         if (setId <= 0) return Collections.emptyList();
-        List<BeatmapRecord> cached = beatmapSetCache.get(setId);
-        if (cached != null && !cached.isEmpty()) return cached;
+        long now = System.currentTimeMillis();
+        CacheEntry<List<BeatmapRecord>> cached = beatmapSetCache.get(setId);
+        if (cached != null) {
+            if (!cached.isExpired(now) && cached.value() != null && !cached.value().isEmpty()) {
+                return cached.value();
+            }
+            beatmapSetCache.remove(setId, cached);
+        }
 
         String sql = "SELECT * FROM maps WHERE set_id = ? ORDER BY diff ASC";
         List<BeatmapRecord> list = new ArrayList<>();
@@ -104,8 +167,7 @@ public class BeatmapRepository {
                 while (rs.next()) {
                     BeatmapRecord bm = mapBeatmapRecord(rs);
                     list.add(bm);
-                    beatmapIdCache.put(bm.id, bm);
-                    if (bm.md5 != null) beatmapMd5Cache.put(bm.md5, bm);
+                    putCache(bm);
                 }
             }
         } catch (SQLException e) {
@@ -120,16 +182,44 @@ public class BeatmapRepository {
                     while (rs.next()) {
                         BeatmapRecord bm = mapBeatmapRecord(rs);
                         list.add(bm);
-                        beatmapIdCache.put(bm.id, bm);
-                        if (bm.md5 != null) beatmapMd5Cache.put(bm.md5, bm);
+                        putCache(bm);
                     }
                 }
             } catch (SQLException ignored) {}
         }
         if (!list.isEmpty()) {
-            beatmapSetCache.put(setId, list);
+            beatmapSetCache.put(setId, new CacheEntry<>(list, System.currentTimeMillis() + CACHE_TTL_MS));
         }
         return list;
+    }
+
+    public int countFavourites(int setId) {
+        if (setId <= 0) return 0;
+        try (Connection conn = db.getConnection();
+             PreparedStatement stmt = conn.prepareStatement("SELECT COUNT(*) FROM favourites WHERE setid = ?")) {
+            stmt.setInt(1, setId);
+            try (ResultSet rs = stmt.executeQuery()) {
+                if (rs.next()) return rs.getInt(1);
+            }
+        } catch (SQLException e) {
+            logger.debug("Error counting favourites for set {}: {}", setId, e.getMessage());
+        }
+        return 0;
+    }
+
+    public boolean hasFavourited(int userId, int setId) {
+        if (userId <= 0 || setId <= 0) return false;
+        try (Connection conn = db.getConnection();
+             PreparedStatement stmt = conn.prepareStatement("SELECT 1 FROM favourites WHERE userid = ? AND setid = ? LIMIT 1")) {
+            stmt.setInt(1, userId);
+            stmt.setInt(2, setId);
+            try (ResultSet rs = stmt.executeQuery()) {
+                return rs.next();
+            }
+        } catch (SQLException e) {
+            logger.debug("Error checking favourite for user {} set {}: {}", userId, setId, e.getMessage());
+        }
+        return false;
     }
 
     public BeatmapRecord fetchAndSaveBeatmap(int id, String md5) {
@@ -371,8 +461,7 @@ public class BeatmapRepository {
             bm.hp = hp;
             bm.diff = diff;
 
-            beatmapIdCache.put(bm.id, bm);
-            if (bm.md5 != null) beatmapMd5Cache.put(bm.md5, bm);
+            putCache(bm);
             return bm;
         } catch (Exception e) {
             logger.warn("Failed to parse and save beatmap JSON: {}", e.getMessage());
@@ -399,6 +488,7 @@ public class BeatmapRepository {
         bm.od = rs.getFloat("od");
         bm.hp = rs.getFloat("hp");
         bm.diff = rs.getFloat("diff");
+        try { bm.plays = rs.getInt("plays"); } catch (SQLException ignored) {}
         return bm;
     }
 }

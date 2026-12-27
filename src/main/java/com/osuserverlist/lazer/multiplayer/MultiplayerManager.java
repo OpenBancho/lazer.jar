@@ -280,6 +280,12 @@ public class MultiplayerManager {
             }
         }
 
+        // Enforce room participant cap
+        if (room.settings.maxParticipants != null && room.settings.maxParticipants > 0
+                && !room.users.containsKey(userId) && room.users.size() >= room.settings.maxParticipants) {
+            return null;
+        }
+
         // Leave previous room if any
         Long prevRoomId = userActiveRoom.get(userId);
         if (prevRoomId != null && prevRoomId != roomId) {

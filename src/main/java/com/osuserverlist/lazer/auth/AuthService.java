@@ -191,12 +191,31 @@ public class AuthService {
         if (refreshToken == null || refreshToken.isBlank()) {
             return null;
         }
-        int userId = tokenStore.peekRefreshUserId(refreshToken.trim());
-        if (userId > 0) {
-            requireNotInStable(userId, "#" + userId);
+        String trimmed = refreshToken.trim();
+        int userId = tokenStore.peekRefreshUserId(trimmed);
+        if (userId <= 0) {
+            return null;
         }
 
-        return tokenStore.refresh(refreshToken.trim());
+        User user = databaseManager.users().findUserById(userId);
+        if (user == null || isRestricted(user)) {
+            tokenStore.revokeRefreshToken(trimmed);
+            return null;
+        }
+
+        requireNotInStable(user.id, user.name);
+        return tokenStore.refresh(trimmed, user.name, user.privileges);
+    }
+
+    public boolean revokeAccessToken(String token) {
+        return tokenStore.revokeAccessToken(token);
+    }
+
+    public boolean revokeToken(String token) {
+        if (token == null || token.isBlank()) return false;
+        boolean a = tokenStore.revokeAccessToken(token);
+        boolean r = tokenStore.revokeRefreshToken(token);
+        return a || r;
     }
 
     public TokenStore.TokenData resolveToken(String bearerToken) {

@@ -51,12 +51,17 @@ public class ContentHandler {
     private final ServerConfig config;
     /** Comments per player; it only counts what was posted. */
     private final RateLimiter posted = new RateLimiter(5, 60_000);
+    private volatile com.osuserverlist.lazer.handlers.chat.NotificationsHandler notificationsHandler;
 
     public ContentHandler(AuthService authService, DatabaseManager db, ServerConfig config) {
         this.authService = authService;
         this.db = db;
         this.config = config;
         createTables();
+    }
+
+    public void setNotificationsHandler(com.osuserverlist.lazer.handlers.chat.NotificationsHandler handler) {
+        this.notificationsHandler = handler;
     }
 
     private void createTables() {
@@ -703,18 +708,30 @@ public class ContentHandler {
             ctx.status(429).json(Map.of("error", "You are commenting too fast, wait a minute"));
             return;
         }
+        int parentAuthorId = -1;
+        long newId;
+        Map<String, Object> response;
         try (Connection conn = db.getConnection()) {
             if (!exists(conn, COMMENTABLE.get(type), Long.parseLong(idStr))) {
                 ctx.status(404).json(Map.of("error", "There is nothing here to comment on"));
                 return;
             }
-            if (isReply && !exists(conn, "SELECT 1 FROM lazer_comments WHERE id = ? AND commentable_type = ? AND commentable_id = ? AND deleted_at IS NULL",
-                    Long.parseLong(parentStr), type, Long.parseLong(idStr))) {
-                ctx.status(404).json(Map.of("error", "The comment you reply to is gone"));
-                return;
+            if (isReply) {
+                try (PreparedStatement pst = conn.prepareStatement(
+                        "SELECT user_id FROM lazer_comments WHERE id = ? AND commentable_type = ? AND commentable_id = ? AND deleted_at IS NULL")) {
+                    pst.setLong(1, Long.parseLong(parentStr));
+                    pst.setString(2, type);
+                    pst.setLong(3, Long.parseLong(idStr));
+                    try (ResultSet prs = pst.executeQuery()) {
+                        if (!prs.next()) {
+                            ctx.status(404).json(Map.of("error", "The comment you reply to is gone"));
+                            return;
+                        }
+                        parentAuthorId = prs.getInt(1);
+                    }
+                }
             }
             posted.recordFailure(limitKey);
-            long newId;
             try (PreparedStatement st = conn.prepareStatement(
                     "INSERT INTO lazer_comments (parent_id, user_id, commentable_type, commentable_id, message) VALUES (?,?,?,?,?)",
                     Statement.RETURN_GENERATED_KEYS)) {
@@ -729,11 +746,27 @@ public class ContentHandler {
                     newId = keys.getLong(1);
                 }
             }
-            ctx.json(bundle(conn, newId, user.id));
+            response = bundle(conn, newId, user.id);
         } catch (SQLException e) {
             logger.error("Comment post failed: {}", e.getMessage());
             ctx.status(500).json(Map.of("error", "Database error"));
+            return;
         }
+        // Push notification outside the open DB connection block (no nested HikariCP connections).
+        var nh = this.notificationsHandler;
+        if (nh != null && isReply && parentAuthorId > 0 && parentAuthorId != user.id) {
+            Map<String, Object> details = new LinkedHashMap<>();
+            details.put("comment_id", newId);
+            details.put("parent_id", Long.parseLong(parentStr));
+            details.put("user_id", user.id);
+            details.put("username", user.name);
+            details.put("commentable_type", type);
+            details.put("commentable_id", Long.parseLong(idStr));
+            String trimmed = message.trim();
+            details.put("message", trimmed.length() > 140 ? trimmed.substring(0, 140) : trimmed);
+            nh.createAndPush(parentAuthorId, "comment_reply", "comment", details);
+        }
+        ctx.json(response);
     }
 
     private static boolean exists(Connection conn, String sql, Object... args) throws SQLException {

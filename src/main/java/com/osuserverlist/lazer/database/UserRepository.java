@@ -208,6 +208,15 @@ public class UserRepository {
         ScoreCounts counts = new ScoreCounts();
         String sqlBest = "SELECT COUNT(*) FROM scores WHERE userid = ? AND mode = ? AND status = 2 AND grade != 'F'";
         String sqlRecent = "SELECT COUNT(*) FROM scores WHERE userid = ? AND mode = ? AND grade != 'F' AND play_time >= DATE_SUB(NOW(), INTERVAL 24 HOUR)";
+        String sqlFirsts = "SELECT COUNT(*) FROM scores s WHERE s.userid = ? AND s.mode = ? AND s.status = 2 AND s.grade != 'F' "
+                + "AND NOT EXISTS ("
+                + "SELECT 1 FROM scores s2 JOIN users u2 ON u2.id = s2.userid "
+                + "WHERE s2.map_md5 = s.map_md5 AND s2.mode = s.mode AND s2.status = 2 AND s2.grade != 'F' "
+                + "AND (u2.priv & 1) > 0 "
+                + "AND (s2.pp > s.pp OR (s2.pp = s.pp AND s2.score > s.score))"
+                + ")";
+        String sqlPinned = "SELECT COUNT(*) FROM score_pins sp JOIN scores s ON s.id = sp.score_id "
+                + "WHERE sp.user_id = ? AND s.mode = ? AND s.status != -1";
 
         try (Connection conn = db.getConnection()) {
             try (PreparedStatement stmt = conn.prepareStatement(sqlBest)) {
@@ -222,6 +231,20 @@ public class UserRepository {
                 stmt.setInt(2, mode);
                 try (ResultSet rs = stmt.executeQuery()) {
                     if (rs.next()) counts.recent = rs.getInt(1);
+                }
+            }
+            try (PreparedStatement stmt = conn.prepareStatement(sqlFirsts)) {
+                stmt.setInt(1, userId);
+                stmt.setInt(2, mode);
+                try (ResultSet rs = stmt.executeQuery()) {
+                    if (rs.next()) counts.firsts = rs.getInt(1);
+                }
+            }
+            try (PreparedStatement stmt = conn.prepareStatement(sqlPinned)) {
+                stmt.setInt(1, userId);
+                stmt.setInt(2, mode);
+                try (ResultSet rs = stmt.executeQuery()) {
+                    if (rs.next()) counts.pinned = rs.getInt(1);
                 }
             }
         } catch (SQLException e) {
@@ -278,6 +301,58 @@ public class UserRepository {
             logger.debug("Error finding blocks for user {}: {}", userId, e.getMessage());
         }
         return list;
+    }
+
+    public List<Integer> findReverseFriendUserIds(int userId) {
+        String sql = "SELECT user1 FROM relationships WHERE user2 = ? AND type = 'friend'";
+        List<Integer> list = new ArrayList<>();
+        try (Connection conn = db.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setInt(1, userId);
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    list.add(rs.getInt("user1"));
+                }
+            }
+        } catch (SQLException e) {
+            logger.debug("Error finding reverse friends for user {}: {}", userId, e.getMessage());
+        }
+        return list;
+    }
+
+    public boolean setRelationship(int userId, int targetId, String type) {
+        if (userId <= 0 || targetId <= 0 || userId == targetId) return false;
+        try (Connection conn = db.getConnection()) {
+            try (PreparedStatement del = conn.prepareStatement("DELETE FROM relationships WHERE user1 = ? AND user2 = ?")) {
+                del.setInt(1, userId);
+                del.setInt(2, targetId);
+                del.executeUpdate();
+            }
+            try (PreparedStatement ins = conn.prepareStatement("INSERT INTO relationships (user1, user2, type) VALUES (?, ?, ?)")) {
+                ins.setInt(1, userId);
+                ins.setInt(2, targetId);
+                ins.setString(3, type);
+                ins.executeUpdate();
+            }
+            return true;
+        } catch (SQLException e) {
+            logger.error("Error setting relationship {} -> {} ({}): {}", userId, targetId, type, e.getMessage());
+            return false;
+        }
+    }
+
+    public boolean removeRelationship(int userId, int targetId, String type) {
+        if (userId <= 0 || targetId <= 0) return false;
+        try (Connection conn = db.getConnection();
+             PreparedStatement del = conn.prepareStatement("DELETE FROM relationships WHERE user1 = ? AND user2 = ? AND type = ?")) {
+            del.setInt(1, userId);
+            del.setInt(2, targetId);
+            del.setString(3, type);
+            return del.executeUpdate() > 0;
+        } catch (SQLException e) {
+            logger.error("Error removing relationship {} -> {} ({}): {}", userId, targetId, type, e.getMessage());
+            return false;
+        }
     }
 
     /** The pp of an account in every mode that has any, for the leaderboards of stable. */

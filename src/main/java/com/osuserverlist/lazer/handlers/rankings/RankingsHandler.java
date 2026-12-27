@@ -4,8 +4,10 @@ import com.osuserverlist.lazer.database.RankingRepository;
 
 import com.osuserverlist.lazer.handlers.users.UserResponseBuilder;
 
+import com.osuserverlist.lazer.auth.AuthService;
 import com.osuserverlist.lazer.config.ServerConfig;
 import com.osuserverlist.lazer.database.DatabaseManager;
+import com.osuserverlist.lazer.models.User;
 import io.javalin.http.Context;
 import org.jetbrains.annotations.NotNull;
 import org.slf4j.Logger;
@@ -17,10 +19,16 @@ public class RankingsHandler {
     private static final Logger logger = LoggerFactory.getLogger(RankingsHandler.class);
     private final DatabaseManager databaseManager;
     private final ServerConfig config;
+    private final AuthService authService;
 
     public RankingsHandler(DatabaseManager databaseManager, ServerConfig config) {
+        this(databaseManager, config, null);
+    }
+
+    public RankingsHandler(DatabaseManager databaseManager, ServerConfig config, AuthService authService) {
         this.databaseManager = databaseManager;
         this.config = config;
+        this.authService = authService;
     }
 
     public void handleGetRankings(@NotNull Context ctx) {
@@ -52,10 +60,20 @@ public class RankingsHandler {
         int page = pageOf(ctx);
 
         String countryParam = ctx.queryParam("country");
+        String filterParam = ctx.queryParam("filter");
+        Integer friendsOfUserId = null;
+        if ("friends".equalsIgnoreCase(filterParam)) {
+            User caller = authService != null ? authService.caller(ctx) : null;
+            if (caller == null) {
+                ctx.status(401).json(Map.of("error", "Unauthorized"));
+                return;
+            }
+            friendsOfUserId = caller.id;
+        }
         int pageSize = 50;
 
-        List<RankingRepository.RankingUserRecord> records = databaseManager.rankings().findRankings(mode, typeParam, countryParam, page, pageSize);
-        int total = databaseManager.rankings().countRankings(mode, countryParam);
+        List<RankingRepository.RankingUserRecord> records = databaseManager.rankings().findRankings(mode, typeParam, countryParam, friendsOfUserId, page, pageSize);
+        int total = databaseManager.rankings().countRankings(mode, countryParam, friendsOfUserId);
 
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("cursor", (long) page * pageSize < total ? Map.of("page", page + 1) : null);

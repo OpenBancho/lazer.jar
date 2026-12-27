@@ -3,7 +3,6 @@ package com.osuserverlist.lazer.handlers.beatmaps;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.osuserverlist.lazer.auth.AuthService;
-import com.osuserverlist.lazer.auth.TokenStore;
 import com.osuserverlist.lazer.database.DatabaseManager;
 import com.osuserverlist.lazer.models.User;
 import io.javalin.http.Context;
@@ -79,10 +78,7 @@ public class BeatmapSocialHandler {
     }
 
     private User authenticate(Context ctx) {
-        String header = ctx.header("Authorization");
-        if (header == null || !header.regionMatches(true, 0, "Bearer ", 0, 7)) return null;
-        TokenStore.TokenData data = authService.resolveToken(header.substring(7).trim());
-        return data == null ? null : db.users().findUserById(data.userId);
+        return authService.caller(ctx);
     }
 
     private boolean hasPlayedSet(Connection conn, int userId, int setId, boolean mustNotBeFailOrD) throws SQLException {

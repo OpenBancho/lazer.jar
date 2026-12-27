@@ -3,7 +3,6 @@ package com.osuserverlist.lazer.handlers.scores;
 import com.osuserverlist.lazer.handlers.users.UserResponseBuilder;
 
 import com.osuserverlist.lazer.auth.AuthService;
-import com.osuserverlist.lazer.auth.TokenStore;
 import com.osuserverlist.lazer.config.ServerConfig;
 import com.osuserverlist.lazer.database.DatabaseManager;
 import com.osuserverlist.lazer.models.ScoreRecord;
@@ -34,10 +33,7 @@ public class ScoreHandler {
     }
 
     private User authenticate(Context ctx) {
-        String header = ctx.header("Authorization");
-        if (header == null || !header.regionMatches(true, 0, "Bearer ", 0, 7)) return null;
-        TokenStore.TokenData data = authService.resolveToken(header.substring(7).trim());
-        return data == null ? null : databaseManager.users().findUserById(data.userId);
+        return authService.caller(ctx);
     }
 
     private static long parseId(Context ctx, String name) {

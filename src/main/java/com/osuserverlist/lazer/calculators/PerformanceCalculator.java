@@ -126,36 +126,41 @@ public class PerformanceCalculator {
         byte[] mapBytes = getOrDownloadMap(beatmapId);
         if (mapBytes == null || mapBytes.length == 0) return null;
 
-        try {
-            Beatmap beatmap = Beatmap.fromBytes(mapBytes);
-            try {
-                Ruleset ruleset = Ruleset.fromId(rulesetId % 4);
-                var diffCalc = DifficultyCalculatorFactory.create(ruleset, beatmap);
-                ModsCollection mods = buildMods(modsBitmask, apiMods);
-                DifficultyAttributes attr = diffCalc.calculate(mods);
-                java.util.Map<String, Object> out = new java.util.LinkedHashMap<>();
-                out.put("star_rating", attr.getStarRating());
-                out.put("max_combo", attr.getMaxCombo());
-                if (attr instanceof io.github.nanamochi.osu_native.wrapper.attributes.difficulty.OsuDifficultyAttributes o) {
-                    out.put("aim_difficulty", o.getAimDifficulty());
-                    out.put("aim_difficult_slider_count", o.getAimDifficultSliderCount());
-                    out.put("speed_difficulty", o.getSpeedDifficulty());
-                    out.put("speed_note_count", o.getSpeedNoteCount());
-                    out.put("flashlight_difficulty", o.getFlashlightDifficulty());
-                    out.put("slider_factor", o.getSliderFactor());
-                    out.put("aim_difficult_strain_count", o.getAimDifficultStrainCount());
-                    out.put("speed_difficult_strain_count", o.getSpeedDifficultStrainCount());
-                    out.put("drain_rate", o.getDrainRate());
-                    out.put("hit_circle_count", o.getHitCircleCount());
-                    out.put("slider_count", o.getSliderCount());
-                    out.put("spinner_count", o.getSpinnerCount());
-                }
-                if (ATTRIBUTE_CACHE.size() > 5000) ATTRIBUTE_CACHE.clear();
-                ATTRIBUTE_CACHE.put(key, out);
-                return out;
-            } finally {
-                beatmap.close();
+        try (Beatmap beatmap = Beatmap.fromBytes(mapBytes);
+             Ruleset ruleset = Ruleset.fromId(rulesetId % 4);
+             var diffCalc = DifficultyCalculatorFactory.create(ruleset, beatmap);
+             ModsCollection mods = buildMods(modsBitmask, apiMods)) {
+            DifficultyAttributes attr = diffCalc.calculate(mods);
+            java.util.Map<String, Object> out = new java.util.LinkedHashMap<>();
+            out.put("star_rating", attr.getStarRating());
+            out.put("max_combo", attr.getMaxCombo());
+            if (attr instanceof io.github.nanamochi.osu_native.wrapper.attributes.difficulty.OsuDifficultyAttributes o) {
+                out.put("aim_difficulty", o.getAimDifficulty());
+                out.put("aim_difficult_slider_count", o.getAimDifficultSliderCount());
+                out.put("speed_difficulty", o.getSpeedDifficulty());
+                out.put("speed_note_count", o.getSpeedNoteCount());
+                out.put("flashlight_difficulty", o.getFlashlightDifficulty());
+                out.put("slider_factor", o.getSliderFactor());
+                out.put("aim_difficult_strain_count", o.getAimDifficultStrainCount());
+                out.put("speed_difficult_strain_count", o.getSpeedDifficultStrainCount());
+                out.put("drain_rate", o.getDrainRate());
+                out.put("hit_circle_count", o.getHitCircleCount());
+                out.put("slider_count", o.getSliderCount());
+                out.put("spinner_count", o.getSpinnerCount());
+            } else if (attr instanceof io.github.nanamochi.osu_native.wrapper.attributes.difficulty.TaikoDifficultyAttributes t) {
+                out.put("mechanical_difficulty", t.getMechanicalDifficulty());
+                out.put("rhythm_difficulty", t.getRhythmDifficulty());
+                out.put("reading_difficulty", t.getReadingDifficulty());
+                out.put("colour_difficulty", t.getColourDifficulty());
+                out.put("stamina_difficulty", t.getStaminaDifficulty());
+                out.put("mono_stamina_factor", t.getMonoStaminaFactor());
+                out.put("consistency_factor", t.getConsistencyFactor());
+                out.put("stamina_top_strains", t.getStaminaTopStrains());
             }
+            // CatchDifficultyAttributes and ManiaDifficultyAttributes in osu-native-jar 0.0.9 expose only star_rating and max_combo.
+            if (ATTRIBUTE_CACHE.size() > 5000) ATTRIBUTE_CACHE.clear();
+            ATTRIBUTE_CACHE.put(key, out);
+            return out;
         } catch (Exception e) {
             logger.warn("Difficulty attribute calculation failed for map {}: {}", beatmapId, e.getMessage());
             return null;

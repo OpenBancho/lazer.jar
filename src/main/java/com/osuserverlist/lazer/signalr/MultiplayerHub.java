@@ -34,6 +34,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
 import static com.osuserverlist.lazer.signalr.MultiplayerHubCodec.encodeLengthPrefixed;
@@ -55,9 +56,23 @@ public class MultiplayerHub {
         t.setDaemon(true);
         return t;
     });
+    private final ScheduledExecutorService countdownScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "multiplayer-countdown-scheduler");
+        t.setDaemon(true);
+        return t;
+    });
 
     public void shutdown() {
+        countdownScheduler.shutdownNow();
         scheduler.shutdownNow();
+    }
+
+    ScheduledFuture<?> scheduleCountdown(Runnable task, long delayMs) {
+        return countdownScheduler.schedule(task, Math.max(delayMs, 0L), TimeUnit.MILLISECONDS);
+    }
+
+    MultiplayerHubActions actions() {
+        return actions;
     }
 
     public static class ClientSession {
@@ -132,13 +147,27 @@ public class MultiplayerHub {
 
     private void onConnect(WsConnectContext ctx) {
         int userId = resolveUserId(ctx);
+        if (userId <= 0) {
+            ctx.closeSession(4401, "Unauthorized");
+            return;
+        }
         ClientSession session = new ClientSession(ctx, userId);
         sessions.put(ctx.sessionId(), session);
-        if (userId > 0) {
-            userSessions.put(userId, session);
-            onlineManager.markUserActive(userId);
-            logger.info("User {} connected to MultiplayerHub [{}]", userId, ctx.sessionId());
+        userSessions.put(userId, session);
+        onlineManager.markUserActive(userId);
+        logger.info("User {} connected to MultiplayerHub [{}]", userId, ctx.sessionId());
+    }
+
+    public void disconnectUser(int userId) {
+        ClientSession s = userSessions.remove(userId);
+        if (s == null) return;
+        sessions.remove(s.ws.sessionId());
+        if (s.currentRoomId > 0) {
+            actions.handleUserLeaveRoom(s.currentRoomId, userId);
         }
+        try {
+            s.ws.closeSession(4401, "Account restricted");
+        } catch (Exception ignored) {}
     }
 
     private void onClose(WsCloseContext ctx) {

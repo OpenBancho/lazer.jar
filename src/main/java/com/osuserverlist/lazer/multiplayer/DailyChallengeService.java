@@ -101,6 +101,10 @@ public class DailyChallengeService {
         }, 2, 300, TimeUnit.SECONDS);
     }
 
+    public void shutdown() {
+        scheduler.shutdownNow();
+    }
+
     private void createScoreTable() {
         // One row per score submitted to a daily challenge room, as the client was shown it. A room (and its in-memory leaderboard) is gone
         // after a restart, or when the day's challenge is replaced; the day's scores are not.

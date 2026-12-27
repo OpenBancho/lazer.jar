@@ -13,6 +13,7 @@ import com.osuserverlist.lazer.handlers.rooms.*;
 import com.osuserverlist.lazer.handlers.chat.*;
 import com.osuserverlist.lazer.handlers.rankings.*;
 import com.osuserverlist.lazer.handlers.system.*;
+import com.osuserverlist.lazer.online.CrossServerBridge;
 import com.osuserverlist.lazer.online.OnlineManager;
 import com.osuserverlist.lazer.plugin.PluginHost;
 import io.github.cdimascio.dotenv.Dotenv;
@@ -95,7 +96,8 @@ public class App {
         UserScoresHandler userScoresHandler = new UserScoresHandler(authService, databaseManager, config);
         RelationshipsHandler relationshipsHandler = new RelationshipsHandler(authService, databaseManager, onlineManager, config);
         com.osuserverlist.lazer.signalr.NotificationHub notificationHub = new com.osuserverlist.lazer.signalr.NotificationHub(authService, databaseManager, onlineManager);
-        NotificationsHandler notificationsHandler = new NotificationsHandler(config);
+        NotificationsHandler notificationsHandler = new NotificationsHandler(authService, databaseManager, notificationHub, config);
+        relationshipsHandler.setNotificationsHandler(notificationsHandler);
         MiscHandler miscHandler = new MiscHandler(config);
         com.osuserverlist.lazer.signalr.SpectatorHub spectatorHub = new com.osuserverlist.lazer.signalr.SpectatorHub(authService, databaseManager, onlineManager);
         ChatHandler chatHandler = new ChatHandler(authService, databaseManager, onlineManager, config, notificationHub);
@@ -103,17 +105,39 @@ public class App {
         ProfileExtras profileExtras = new ProfileExtras(databaseManager, authService);
         BeatmapSocialHandler beatmapSocialHandler = new BeatmapSocialHandler(authService, databaseManager);
         ContentHandler contentHandler = new ContentHandler(authService, databaseManager, config);
+        contentHandler.setNotificationsHandler(notificationsHandler);
         ScoreHandler scoreHandler = new ScoreHandler(authService, databaseManager, config);
         BeatmapHandler beatmapHandler = new BeatmapHandler(databaseManager, config);
+        beatmapHandler.setAuthService(authService);
         BeatmapPackHandler beatmapPackHandler = new BeatmapPackHandler(authService, databaseManager, beatmapHandler);
         UserExtrasHandler userExtrasHandler = new UserExtrasHandler(authService, databaseManager, beatmapHandler, beatmapSocialHandler, config);
-        RankingsHandler rankingsHandler = new RankingsHandler(databaseManager, config);
+        RankingsHandler rankingsHandler = new RankingsHandler(databaseManager, config, authService);
         SearchHandler searchHandler = new SearchHandler(databaseManager, onlineManager, config);
         com.osuserverlist.lazer.multiplayer.MultiplayerManager multiplayerManager = new com.osuserverlist.lazer.multiplayer.MultiplayerManager(databaseManager);
+        chatHandler.setMultiplayerManager(multiplayerManager);
         com.osuserverlist.lazer.multiplayer.DailyChallengeService dailyChallengeService = new com.osuserverlist.lazer.multiplayer.DailyChallengeService(databaseManager, multiplayerManager, authService, beatmapHandler, config);
         RoomHandler roomHandler = new RoomHandler(authService, databaseManager, multiplayerManager, onlineManager, config, spectatorHub);
         com.osuserverlist.lazer.signalr.MetadataHub metadataHub = new com.osuserverlist.lazer.signalr.MetadataHub(authService, databaseManager, onlineManager);
         com.osuserverlist.lazer.signalr.MultiplayerHub multiplayerHub = new com.osuserverlist.lazer.signalr.MultiplayerHub(authService, databaseManager, multiplayerManager, onlineManager);
+        CrossServerBridge crossServerBridge = new CrossServerBridge(
+                tokenStore,
+                databaseManager,
+                userId -> {
+                    notificationHub.disconnectUser(userId, true);
+                    metadataHub.disconnectUser(userId);
+                    spectatorHub.disconnectUser(userId);
+                    multiplayerHub.disconnectUser(userId);
+                },
+                notificationHub::sendSilence,
+                msg -> {
+                    notificationHub.broadcastAnnouncement(msg);
+                    for (int uid : notificationHub.getConnectedUserIds()) {
+                        notificationsHandler.createAndPush(uid, "server_alert", "system", Map.of("message", msg));
+                    }
+                },
+                chatHandler::receiveBridgedMessage
+        );
+        chatHandler.setBridgePublisher(crossServerBridge::publishChatMessage);
 
         Javalin app = Javalin.create(javalinConfig -> {
             javalinConfig.jetty.threadPool = new org.eclipse.jetty.util.thread.QueuedThreadPool(250, 10, 60000);
@@ -173,6 +197,8 @@ public class App {
             // OAuth2 token endpoints
             javalinConfig.routes.post("/oauth/token", oauthHandler);
             javalinConfig.routes.post("/api/v2/oauth/token", oauthHandler);
+            javalinConfig.routes.post("/oauth/revoke", oauthHandler::handleRevoke);
+            javalinConfig.routes.delete("/api/v2/oauth/tokens/current", oauthHandler::handleRevokeCurrent);
 
             // API v2 Me endpoints
             javalinConfig.routes.get("/api/v2/me/beatmapset-favourites", beatmapSocialHandler::handleMyFavourites);
@@ -251,7 +277,11 @@ public class App {
 
             // Friends & Blocks
             javalinConfig.routes.get("/api/v2/friends", relationshipsHandler);
+            javalinConfig.routes.post("/api/v2/friends", relationshipsHandler::handleAddFriend);
+            javalinConfig.routes.delete("/api/v2/friends/{target}", relationshipsHandler::handleRemoveFriend);
             javalinConfig.routes.get("/api/v2/blocks", relationshipsHandler);
+            javalinConfig.routes.post("/api/v2/blocks", relationshipsHandler::handleAddBlock);
+            javalinConfig.routes.delete("/api/v2/blocks/{target}", relationshipsHandler::handleRemoveBlock);
 
             // Notifications
             javalinConfig.routes.get("/api/v2/notifications", notificationsHandler);
@@ -259,8 +289,10 @@ public class App {
 
             // Chat
             javalinConfig.routes.post("/api/v2/chat/ack", chatHandler::handleAck);
+            javalinConfig.routes.post("/api/v2/chat/new", chatHandler::handleNewPrivateMessage);
             javalinConfig.routes.get("/api/v2/chat/channels", chatHandler::handleGetChannels);
             javalinConfig.routes.get("/api/v2/chat/channels/", chatHandler::handleGetChannels);
+            javalinConfig.routes.post("/api/v2/chat/channels", chatHandler::handleCreateChannel);
             javalinConfig.routes.get("/api/v2/chat/channels/{channel_id}", chatHandler::handleGetChannel);
             javalinConfig.routes.get("/api/v2/chat/channels/{channel_id}/messages", chatHandler::handleGetChannelMessages);
             javalinConfig.routes.post("/api/v2/chat/channels/{channel_id}/messages", chatHandler::handlePostChannelMessage);
@@ -339,6 +371,8 @@ public class App {
             javalinConfig.routes.get("/api/v2/rooms/{room_id}/leaderboard", roomHandler::handleGetLeaderboard);
             javalinConfig.routes.get("/api/v2/rooms/{room_id}/events", roomHandler::handleGetRoomEvents);
             javalinConfig.routes.get("/api/v2/rooms/{room_id}/playlist/{playlist_id}/scores", roomHandler::handleGetPlaylistScores);
+            javalinConfig.routes.get("/api/v2/rooms/{room_id}/playlist/{playlist_id}/scores/users/{user_id}", roomHandler::handleGetUserPlaylistScore);
+            javalinConfig.routes.get("/api/v2/rooms/{room_id}/playlist/{playlist_id}/scores/{score_id}/around", roomHandler::handleGetPlaylistScoresAround);
             javalinConfig.routes.post("/api/v2/rooms/{room_id}/playlist/{playlist_id}/scores", roomHandler::handleCreateScoreToken);
             javalinConfig.routes.put("/api/v2/rooms/{room_id}/playlist/{playlist_id}/scores/{token}", roomHandler::handleSubmitScore);
             javalinConfig.routes.post("/api/v2/rooms/{room_id}/playlist/{playlist_id}/scores/{token}", roomHandler::handleSubmitScore);
@@ -358,6 +392,8 @@ public class App {
             javalinConfig.routes.get("/rooms/{room_id}/leaderboard", roomHandler::handleGetLeaderboard);
             javalinConfig.routes.get("/rooms/{room_id}/events", roomHandler::handleGetRoomEvents);
             javalinConfig.routes.get("/rooms/{room_id}/playlist/{playlist_id}/scores", roomHandler::handleGetPlaylistScores);
+            javalinConfig.routes.get("/rooms/{room_id}/playlist/{playlist_id}/scores/users/{user_id}", roomHandler::handleGetUserPlaylistScore);
+            javalinConfig.routes.get("/rooms/{room_id}/playlist/{playlist_id}/scores/{score_id}/around", roomHandler::handleGetPlaylistScoresAround);
             javalinConfig.routes.post("/rooms/{room_id}/playlist/{playlist_id}/scores", roomHandler::handleCreateScoreToken);
             javalinConfig.routes.put("/rooms/{room_id}/playlist/{playlist_id}/scores/{token}", roomHandler::handleSubmitScore);
             javalinConfig.routes.post("/rooms/{room_id}/playlist/{playlist_id}/scores/{token}", roomHandler::handleSubmitScore);
@@ -417,6 +453,9 @@ public class App {
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             logger.info("Shutting down lazer.jar...");
+            crossServerBridge.shutdown();
+            dailyChallengeService.shutdown();
+            settingsReader.shutdownNow();
             notificationHub.shutdown();
             spectatorHub.shutdown();
             metadataHub.shutdown();
@@ -431,6 +470,7 @@ public class App {
         dailyChallengeService.setListener(metadataHub::setDailyChallenge);
         metadataHub.setMultiplayerManager(multiplayerManager);
         multiplayerManager.setScoreSetListener(metadataHub::onRoomScoreSet);
+        crossServerBridge.start();
         dailyChallengeService.start();
         app.start(config.port);
         plugins.scheduleJobs();

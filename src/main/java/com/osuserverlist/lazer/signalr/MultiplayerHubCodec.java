@@ -1,6 +1,7 @@
 package com.osuserverlist.lazer.signalr;
 
 import com.osuserverlist.lazer.models.MultiplayerRoomData.BeatmapAvailability;
+import com.osuserverlist.lazer.models.MultiplayerRoomData.Countdown;
 import com.osuserverlist.lazer.models.MultiplayerRoomData.PlaylistItem;
 import com.osuserverlist.lazer.models.MultiplayerRoomData.Room;
 import com.osuserverlist.lazer.models.MultiplayerRoomData.RoomSettings;
@@ -39,19 +40,23 @@ public final class MultiplayerHubCodec {
         // Key 3: Users list
         packer.packArrayHeader(room.users.size());
         for (RoomUser u : room.users.values()) {
-            packRoomUser(packer, u);
+            packRoomUser(packer, u, room.settings.matchType);
         }
 
         // Key 4: Host
         RoomUser host = room.users.get(room.hostUserId);
         if (host != null) {
-            packRoomUser(packer, host);
+            packRoomUser(packer, host, room.settings.matchType);
         } else {
             packer.packNil();
         }
 
-        // Key 5: MatchState
-        packer.packNil();
+        // Key 5: MatchState (union tag 0 = TeamVersusRoomState when matchType == 2)
+        if (room.settings.matchType == 2) {
+            packTeamVersusRoomState(packer);
+        } else {
+            packer.packNil();
+        }
 
         // Key 6: Playlist
         packer.packArrayHeader(room.playlist.size());
@@ -60,10 +65,41 @@ public final class MultiplayerHubCodec {
         }
 
         // Key 7: ActiveCountdowns
-        packer.packArrayHeader(0);
+        long now = System.currentTimeMillis();
+        packer.packArrayHeader(room.activeCountdowns.size());
+        for (Countdown cd : room.activeCountdowns) {
+            packCountdown(packer, cd, now);
+        }
 
         // Key 8: ChannelID
         packer.packInt(room.channelId);
+    }
+
+    public static void packTeamVersusRoomState(MessagePacker packer) throws IOException {
+        packer.packArrayHeader(2);
+        packer.packInt(0); // MatchRoomState union tag for TeamVersusRoomState
+        packer.packArrayHeader(1);
+        packer.packMapHeader(2);
+        packer.packInt(0);
+        packer.packString("Red");
+        packer.packInt(1);
+        packer.packString("Blue");
+    }
+
+    public static void packTeamVersusUserState(MessagePacker packer, int team) throws IOException {
+        packer.packArrayHeader(2);
+        packer.packInt(0); // MatchUserState union tag for TeamVersusUserState
+        packer.packArrayHeader(1);
+        packer.packInt(team);
+    }
+
+    public static void packCountdown(MessagePacker packer, Countdown cd, long nowMs) throws IOException {
+        long remainingMs = Math.max(0L, cd.endsAtMs - nowMs);
+        packer.packArrayHeader(2);
+        packer.packInt(cd.typeTag());
+        packer.packArrayHeader(2);
+        packer.packInt(cd.id);
+        packer.packLong(remainingMs * 10_000L); // TimeSpan ticks
     }
 
     public static void packRoomSettings(MessagePacker packer, RoomSettings s) throws IOException {
@@ -115,6 +151,10 @@ public final class MultiplayerHubCodec {
     }
 
     public static void packRoomUser(MessagePacker packer, RoomUser u) throws IOException {
+        packRoomUser(packer, u, 1);
+    }
+
+    public static void packRoomUser(MessagePacker packer, RoomUser u, int matchType) throws IOException {
         packer.packArrayHeader(9);
         packer.packInt(u.userId); // 0: UserID
         packer.packInt(u.state.value); // 1: State
@@ -128,8 +168,12 @@ public final class MultiplayerHubCodec {
         // 3: Mods
         packMods(packer, u.mods);
 
-        // 4: MatchState
-        packer.packNil();
+        // 4: MatchState (union tag 0 = TeamVersusUserState when matchType == 2)
+        if (matchType == 2) {
+            packTeamVersusUserState(packer, u.team);
+        } else {
+            packer.packNil();
+        }
 
         // 5: RulesetId
         if (u.rulesetId != null) packer.packInt(u.rulesetId);
