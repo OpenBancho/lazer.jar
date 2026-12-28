@@ -32,6 +32,9 @@ public class ProfileExtras {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final int MAX_PAGE_LENGTH = 2048; // the size of users.userpage_content
 
+    /** What a player wrote about themselves in the settings of the website. */
+    private static final List<String> ABOUT = List.of("location", "interests", "occupation", "twitter", "discord", "website");
+
     private static volatile ProfileExtras instance;
 
     private final DatabaseManager db;
@@ -99,10 +102,15 @@ public class ProfileExtras {
             // About-me page
             // One userpage for the whole ecosystem: the users.userpage_content column that the website settings write
             String raw = null;
-            try (PreparedStatement st = conn.prepareStatement("SELECT userpage_content FROM users WHERE id = ?")) {
+            try (PreparedStatement st = conn.prepareStatement("SELECT userpage_content, play_style, location, interests, occupation, twitter, discord, website "
+                            + "FROM users WHERE id = ?")) {
                 st.setInt(1, user.id);
                 try (ResultSet rs = st.executeQuery()) {
-                    if (rs.next()) raw = rs.getString(1);
+                    if (rs.next()) {
+                        raw = rs.getString(1);
+                        root.put("playstyle", playStyles(rs.getInt("play_style")));
+                        for (String field : ABOUT) root.put(field, rs.getString(field).isBlank() ? null : rs.getString(field));
+                    }
                 }
             }
             if (raw != null && !raw.isBlank()) {
@@ -165,6 +173,12 @@ public class ProfileExtras {
                     }
                 }
             }
+            root.put("rank_highest", ProfileNumbers.highestRank(conn, user.id, mode, stats == null ? null : stats.globalRank));
+            root.put("daily_challenge_user_stats", ProfileNumbers.dailyChallenge(conn, user.id));
+            root.put("matchmaking_stats", ProfileNumbers.matchmaking(conn, user.id));
+            root.put("replays_watched_counts", ProfileNumbers.replaysWatched(conn, user.id));
+            addNumbers(conn, (Map<String, Object>) root.get("statistics"), user, stats, mode);
+
             Object rh = root.get("rank_history");
             if (rh instanceof Map<?, ?> m) ((Map<String, Object>) m).put("data", ranks);
 
@@ -190,6 +204,29 @@ public class ProfileExtras {
             }
             root.put("user_achievements", achievements);
         }
+    }
+
+    /** What the table of statistics does not have: pp with decimals, the share of players with this rank, and the numbers of 4K and 7K. */
+    private void addNumbers(Connection conn, Map<String, Object> statistics, User user, UserStatistics stats, int mode) throws SQLException {
+        if (statistics == null || stats == null) return;
+        double pp = db.scores().exactPp(conn, user.id, mode);
+        // They differ while all pp are being recalculated. Ranks and lists follow the table.
+        if (Math.round(pp) == stats.pp) statistics.put("pp", Math.round(pp * 1000) / 1000.0);
+        if (stats.globalRank != null && stats.globalRank > 0) {
+            int players = scalar(conn, "SELECT COUNT(*) FROM stats s JOIN users u ON u.id = s.id AND (u.priv & 1) = 1 WHERE s.mode = ? AND s.pp > 0", mode);
+            statistics.put("global_rank_percent", Math.min(1, stats.globalRank / (double) Math.max(1, players)));
+        }
+        if (mode == 3) statistics.put("variants", ProfileNumbers.keyVariants(conn, user.id));
+    }
+
+    /** The bits are those of the settings on the website. */
+    static List<String> playStyles(int bits) {
+        List<String> styles = new ArrayList<>();
+        if ((bits & 1) != 0) styles.add("mouse");
+        if ((bits & 4) != 0) styles.add("keyboard");
+        if ((bits & 2) != 0) styles.add("tablet");
+        if ((bits & 8) != 0) styles.add("touch");
+        return styles;
     }
 
     private int countSets(Connection conn, String creator, String statuses) throws SQLException {

@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import com.osuserverlist.lazer.handlers.users.UserResponseBuilder;
+import com.osuserverlist.lazer.models.User;
 
 import io.github.cdimascio.dotenv.Dotenv;
 
@@ -27,9 +28,9 @@ class PictureAddressTest {
     void picturesComeFromTheMainSite() throws Exception {
         ServerConfig config = config("DOMAIN=lazer.example.com\n");
         assertEquals("https://a.example.com/6", UserResponseBuilder.getAvatarUrl(6, config));
-        assertEquals("https://api.example.com/api/v1/banner/6.png", UserResponseBuilder.getCoverUrl("/api/v1/banner/6.png", config));
+        assertEquals("https://api.example.com/api/v1/banner/6.png", UserResponseBuilder.getCoverUrl("/api/v1/banner/6.png", 6, config));
         assertEquals("https://api.example.com/api/v1/background/6.jpg", UserResponseBuilder.getBackgroundUrl("/api/v1/background/6.jpg", config));
-        assertEquals("https://elsewhere.net/b.png", UserResponseBuilder.getCoverUrl("https://elsewhere.net/b.png", config));
+        assertEquals("https://elsewhere.net/b.png", UserResponseBuilder.getCoverUrl("https://elsewhere.net/b.png", 6, config));
         assertEquals("https://example.com", config.websiteUrl());
         assertEquals("https://lazer.example.com", config.baseUrl());
     }
@@ -48,7 +49,14 @@ class PictureAddressTest {
     }
 
     @Test
-    void whoHasNoBannerGetsThePlainOneOfTheGame() throws Exception {
-        assertNull(UserResponseBuilder.getCoverUrl(null, config("DOMAIN=lazer.example.com\n")));
+    void whoHasNoBannerGetsAStandardOne() throws Exception {
+        assertEquals("https://assets.ppy.sh/user-cover-presets/1/df28696b58541a9e67f6755918951d542d93bdf1da41720fcca2fd2c1ea8cf51.jpeg", UserResponseBuilder.getCoverUrl(null, 6, config("DOMAIN=lazer.example.com\n")));
+    }
+
+    @Test
+    void clansHaveAPictureOnTheMainSite() throws Exception {
+        ServerConfig config = config("DOMAIN=lazer.example.com\n");
+        assertEquals("https://api.example.com/api/v1/clan_flag/4-1.png",
+                UserResponseBuilder.teamOf(new User.Team(4, "Night Owls", "OWL", "/api/v1/clan_flag/4-1.png"), config).get("flag_url"));
     }
 }

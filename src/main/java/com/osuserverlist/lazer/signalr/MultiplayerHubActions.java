@@ -28,6 +28,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static com.osuserverlist.lazer.signalr.MultiplayerHubCodec.*;
@@ -205,41 +206,23 @@ class MultiplayerHubActions {
     }
 
     private void handleCreateRoom(ClientSession session, String invocationId, MessageUnpacker unpacker, int argCount) throws IOException {
-        String name = "Multiplayer Room";
-        String password = "";
-        int matchType = 1;
-        int queueMode = 0;
-        int beatmapId = 1;
-        String checksum = "";
-        int rulesetId = 0;
-        List<Map<String, Object>> requiredMods = new ArrayList<>();
-        List<Map<String, Object>> allowedMods = new ArrayList<>();
+        RoomSettings wanted = new RoomSettings();
+        PlaylistItem first = new PlaylistItem();
+        first.beatmapId = 1;
 
         if (argCount > 0 && unpacker.hasNext()) {
             try {
-                Value v = unpacker.unpackValue();
+                Value v = GameValues.read(unpacker);
                 if (v.isArrayValue()) {
                     ArrayValue roomArr = v.asArrayValue();
                     if (roomArr.size() > 2 && !roomArr.get(2).isNilValue() && roomArr.get(2).isArrayValue()) {
-                        ArrayValue sArr = roomArr.get(2).asArrayValue();
-                        if (sArr.size() > 0 && !sArr.get(0).isNilValue()) name = sArr.get(0).asStringValue().asString();
-                        if (sArr.size() > 2 && !sArr.get(2).isNilValue()) password = sArr.get(2).asStringValue().asString();
-                        if (sArr.size() > 3 && !sArr.get(3).isNilValue()) matchType = sArr.get(3).asIntegerValue().asInt();
-                        if (sArr.size() > 4 && !sArr.get(4).isNilValue()) queueMode = sArr.get(4).asIntegerValue().asInt();
+                        wanted = parseRoomSettings(roomArr.get(2));
                     }
                     if (roomArr.size() > 6 && !roomArr.get(6).isNilValue() && roomArr.get(6).isArrayValue()) {
                         ArrayValue plArr = roomArr.get(6).asArrayValue();
                         if (plArr.size() > 0) {
                             PlaylistItem item = parsePlaylistItem(plArr.get(0));
-                            if (item != null) {
-                                if (item.beatmapId > 0) beatmapId = item.beatmapId;
-                                if (item.beatmapChecksum != null && !item.beatmapChecksum.isBlank()) {
-                                    checksum = item.beatmapChecksum;
-                                }
-                                rulesetId = item.rulesetId;
-                                if (item.requiredMods != null) requiredMods.addAll(item.requiredMods);
-                                if (item.allowedMods != null) allowedMods.addAll(item.allowedMods);
-                            }
+                            if (item != null && item.beatmapId > 0) first = item;
                         }
                     }
                 }
@@ -249,8 +232,15 @@ class MultiplayerHubActions {
         }
 
         leaveCurrentRoom(session);
-        Room room = multiplayerManager.createRoom(session.userId, name, password, playerMatchType(matchType), queueMode,
-                beatmapId, checksum, rulesetId, requiredMods, allowedMods, "realtime");
+        first.id = 0;
+        first.ownerId = session.userId;
+        first.expired = false;
+        Room room = multiplayerManager.createRoom(session.userId, wanted.name, wanted.password, playerMatchType(wanted.matchType), wanted.queueMode,
+                null, null, List.of(first), "realtime");
+        room.settings.autoStartDurationMs = wanted.autoStartDurationMs;
+        room.settings.autoSkip = wanted.autoSkip;
+        room.settings.maxParticipants = wanted.maxParticipants;
+        room.arrangeSlots();
 
         session.currentRoomId = room.roomId;
         if (invocationId != null) {
@@ -284,22 +274,34 @@ class MultiplayerHubActions {
         Room room = multiplayerManager.joinRoom(roomId, session.userId, password);
         if (room != null) {
             session.currentRoomId = room.roomId;
+            RoomUser joinedUser = room.users.get(session.userId);
+            if (joinedUser != null && room.settings.matchType == 2) {
+                // into the smaller team
+                long red = room.users.values().stream().filter(u -> u != joinedUser && u.team == 0).count();
+                joinedUser.team = red > room.users.size() - 1 - red ? 1 : 0;
+            }
+            boolean seated = room.arrangeSlots();
             if (invocationId != null) hub.sendRoomCompletion(session, invocationId, room);
 
-            RoomUser joinedUser = room.users.get(session.userId);
             if (joinedUser != null) {
-                hub.broadcastToRoomExcept(room, session.userId, "UserJoined", 1, packer -> packRoomUser(packer, joinedUser));
+                hub.broadcastToRoomExcept(room, session.userId, "UserJoined", 1,
+                        packer -> packRoomUser(packer, joinedUser, room.settings.matchType));
+                if (seated) roomStateChanged(room);
             }
         } else if (invocationId != null) {
             hub.sendErrorCompletion(session, invocationId, "Failed to join room");
         }
     }
 
+    private void roomStateChanged(Room room) {
+        hub.broadcastToRoom(room, "MatchRoomStateChanged", 1, packer -> packMatchState(packer, room));
+    }
+
     private void handleChangeSettings(ClientSession session, String invocationId, MessageUnpacker unpacker, int argCount) throws IOException {
         Room room = multiplayerManager.getRoom(session.currentRoomId);
         if (room != null && argCount > 0 && unpacker.hasNext()) {
             try {
-                Value v = unpacker.unpackValue();
+                Value v = GameValues.read(unpacker);
                 RoomSettings newSettings = parseRoomSettings(v);
                 if (newSettings != null) {
                     newSettings.matchType = playerMatchType(newSettings.matchType);
@@ -307,6 +309,7 @@ class MultiplayerHubActions {
                     int oldMatchType = room.settings.matchType;
                     if (newSettings.name != null && !newSettings.name.isBlank()) {
                         room.settings.name = newSettings.name;
+                        room.name = newSettings.name;
                     }
                     room.settings.password = newSettings.password != null ? newSettings.password : "";
                     room.settings.matchType = newSettings.matchType;
@@ -321,23 +324,20 @@ class MultiplayerHubActions {
                     if (oldQueueMode != newSettings.queueMode) updatePlaylistOrder(room);
                     updateCurrentItem(room);
 
-                    if (oldMatchType != 2 && room.settings.matchType == 2) {
+                    boolean seated = room.arrangeSlots();
+                    if (oldMatchType != room.settings.matchType) {
                         int teamIdx = 0;
+                        for (RoomUser u : room.users.values()) u.team = teamIdx++ % 2;
+                        roomStateChanged(room);
                         for (RoomUser u : room.users.values()) {
-                            u.team = teamIdx++ % 2;
-                        }
-                        hub.broadcastToRoom(room, "MatchRoomStateChanged", 1,
-                                MultiplayerHubCodec::packTeamVersusRoomState);
-                        for (RoomUser u : room.users.values()) {
-                            final int uid = u.userId;
-                            final int team = u.team;
                             hub.broadcastToRoom(room, "MatchUserStateChanged", 2, packer -> {
-                                packer.packInt(uid);
-                                packTeamVersusUserState(packer, team);
+                                packer.packInt(u.userId);
+                                if (room.settings.matchType == 2) packTeamVersusUserState(packer, u.team);
+                                else packer.packNil();
                             });
                         }
-                    } else if (oldMatchType == 2 && room.settings.matchType != 2) {
-                        hub.broadcastToRoom(room, "MatchRoomStateChanged", 1, packer -> packer.packNil());
+                    } else if (seated) {
+                        roomStateChanged(room);
                     }
                 }
             } catch (Exception e) {
@@ -346,6 +346,7 @@ class MultiplayerHubActions {
 
             if (invocationId != null) hub.sendVoidCompletion(session, invocationId);
             hub.broadcastToRoom(room, "SettingsChanged", 1, packer -> packRoomSettings(packer, room.settings));
+            dropForbiddenMods(room);
             checkAutoStart(room);
         } else if (invocationId != null) {
             hub.sendVoidCompletion(session, invocationId);
@@ -426,8 +427,13 @@ class MultiplayerHubActions {
         Room room = multiplayerManager.getRoom(session.currentRoomId);
         if (room != null && argCount > 0 && unpacker.hasNext()) {
             try {
-                Value v = unpacker.unpackValue();
+                Value v = GameValues.read(unpacker);
                 List<Map<String, Object>> mods = parseMods(v);
+                PlaylistItem item = room.currentItem();
+                if (room.matchState == null && item != null && !mods.stream().allMatch(item::allowsMod)) {
+                    if (invocationId != null) hub.sendErrorCompletion(session, invocationId, "Some of these mods are not allowed in this room.");
+                    return;
+                }
                 multiplayerManager.changeUserMods(room.roomId, session.userId, mods);
                 if (invocationId != null) hub.sendVoidCompletion(session, invocationId);
                 hub.broadcastToRoom(room, "UserModsChanged", 2, packer -> {
@@ -442,6 +448,21 @@ class MultiplayerHubActions {
         if (invocationId != null) hub.sendVoidCompletion(session, invocationId);
     }
 
+    /** The next map may allow other mods than the last one. */
+    private void dropForbiddenMods(Room room) {
+        PlaylistItem item = room.currentItem();
+        if (item == null || room.matchState != null) return;
+        for (RoomUser user : room.users.values()) {
+            List<Map<String, Object>> kept = user.mods.stream().filter(item::allowsMod).toList();
+            if (kept.size() == user.mods.size()) continue;
+            multiplayerManager.changeUserMods(room.roomId, user.userId, kept);
+            hub.broadcastToRoom(room, "UserModsChanged", 2, packer -> {
+                packer.packInt(user.userId);
+                packMods(packer, kept);
+            });
+        }
+    }
+
     private void handleChangeUserStyle(ClientSession session, String invocationId, MessageUnpacker unpacker, int argCount) {
         Room room = multiplayerManager.getRoom(session.currentRoomId);
         if (room != null) {
@@ -449,11 +470,11 @@ class MultiplayerHubActions {
             Integer rulesetId = null;
             try {
                 if (argCount > 0 && unpacker.hasNext()) {
-                    Value v1 = unpacker.unpackValue();
+                    Value v1 = GameValues.read(unpacker);
                     if (!v1.isNilValue()) beatmapId = v1.asIntegerValue().asInt();
                 }
                 if (argCount > 1 && unpacker.hasNext()) {
-                    Value v2 = unpacker.unpackValue();
+                    Value v2 = GameValues.read(unpacker);
                     if (!v2.isNilValue()) rulesetId = v2.asIntegerValue().asInt();
                 }
             } catch (Exception ignored) {}
@@ -493,8 +514,9 @@ class MultiplayerHubActions {
         Room room = multiplayerManager.getRoom(session.currentRoomId);
         if (room != null && argCount > 0 && unpacker.hasNext()) {
             try {
-                PlaylistItem item = parsePlaylistItem(unpacker.unpackValue());
-                if (item != null) {
+                PlaylistItem item = parsePlaylistItem(GameValues.read(unpacker));
+                boolean mayAdd = room.settings.queueMode != 0 || isHostOrReferee(room, session.userId);
+                if (item != null && mayAdd) {
                     PlaylistItem added = multiplayerManager.addPlaylistItem(room.roomId, session.userId, item);
                     if (added != null) {
                         if (invocationId != null) hub.sendVoidCompletion(session, invocationId);
@@ -515,13 +537,16 @@ class MultiplayerHubActions {
         Room room = multiplayerManager.getRoom(session.currentRoomId);
         if (room != null && argCount > 0 && unpacker.hasNext()) {
             try {
-                PlaylistItem item = parsePlaylistItem(unpacker.unpackValue());
-                if (item != null) {
+                PlaylistItem item = parsePlaylistItem(GameValues.read(unpacker));
+                boolean mayEdit = item != null && room.playlist.stream().anyMatch(existing -> existing.id == item.id && !existing.expired
+                        && (existing.ownerId == session.userId || isHostOrReferee(room, session.userId)));
+                if (mayEdit) {
                     PlaylistItem edited = multiplayerManager.editPlaylistItem(room.roomId, session.userId, item);
                     if (edited != null) {
                         if (invocationId != null) hub.sendVoidCompletion(session, invocationId);
                         hub.broadcastToRoom(room, "PlaylistItemChanged", 1, packer -> packPlaylistItem(packer, edited));
                         if (room.settings.playlistItemId == edited.id) {
+                            dropForbiddenMods(room);
                             unreadyAll(room);
                         }
                         return;
@@ -573,6 +598,7 @@ class MultiplayerHubActions {
                 if (room.settings.playlistItemId == itemId && !remainingActive.isEmpty()) {
                     room.settings.playlistItemId = remainingActive.get(0).id;
                     hub.broadcastToRoom(room, "SettingsChanged", 1, packer -> packRoomSettings(packer, room.settings));
+                    dropForbiddenMods(room);
                     unreadyAll(room);
                 }
 
@@ -594,7 +620,7 @@ class MultiplayerHubActions {
         Room room = multiplayerManager.getRoom(session.currentRoomId);
         if (room != null && room.users.containsKey(session.userId) && argCount > 0 && unpacker.hasNext()) {
             try {
-                Value v = unpacker.unpackValue();
+                Value v = GameValues.read(unpacker);
                 if (v.isArrayValue() && v.asArrayValue().size() >= 1) {
                     ArrayValue union = v.asArrayValue();
                     Value tagVal = union.get(0);
@@ -604,7 +630,7 @@ class MultiplayerHubActions {
 
                     if (tag == 0 || "ChangeTeamRequest".equalsIgnoreCase(tagName)) {
                         RoomUser u = room.users.get(session.userId);
-                        if (u != null && room.settings.matchType == 2) {
+                        if (u != null && room.settings.matchType == 2 && (!room.locked || isHostOrReferee(room, session.userId))) {
                             int team = (u.team + 1) % 2;
                             if (payload != null && payload.isArrayValue() && payload.asArrayValue().size() > 0
                                     && payload.asArrayValue().get(0).isIntegerValue()) {
@@ -636,6 +662,23 @@ class MultiplayerHubActions {
                             }
                             stopCountdown(room, cdId);
                         }
+                    } else if (tag == 5 && room.matchState == null && isHostOrReferee(room, session.userId)) {
+                        room.locked = payload.asArrayValue().get(0).asBooleanValue().getBoolean();
+                        roomStateChanged(room);
+                    } else if (tag == 6 && room.matchState == null) {
+                        Value max = payload.asArrayValue().get(0);
+                        long sides = max.isIntegerValue() ? Math.clamp(max.asIntegerValue().toLong(), 1L, 1_000_000L) : 100;
+                        long result = ThreadLocalRandom.current().nextLong(1, sides + 1);
+                        hub.broadcastToRoom(room, "MatchEvent", 1, packer -> {
+                            packer.packArrayHeader(2);
+                            packer.packInt(4);
+                            packer.packArrayHeader(3);
+                            packer.packInt(session.userId);
+                            packer.packLong(sides);
+                            packer.packLong(result);
+                        });
+                    } else if (tag == 7 && (!room.locked || isHostOrReferee(room, session.userId))) {
+                        if (room.takeSlot(session.userId, payload.asArrayValue().get(0).asIntegerValue().asInt())) roomStateChanged(room);
                     } else if ((tag == 3 || tag == 4) && room.matchState != null && payload != null) {
                         // a jump, or the cards the player is moving in their hand: shown to the others as it came, the cards not to the player
                         hub.broadcastToRoomExcept(room, tag == 4 ? session.userId : -1, "MatchEvent", 1, packer -> {
@@ -900,12 +943,14 @@ class MultiplayerHubActions {
             RoomUser kicked = multiplayerManager.kickUser(room.roomId, session.userId, targetId);
             if (invocationId != null) hub.sendVoidCompletion(session, invocationId);
             if (kicked != null) {
+                boolean seated = room.arrangeSlots();
                 hub.broadcastToRoom(room, "UserKicked", 1, packer -> packRoomUser(packer, kicked));
                 ClientSession kickedSession = hub.getUserSession(targetId);
                 if (kickedSession != null && kickedSession.handshaken) {
                     kickedSession.currentRoomId = 0;
                     hub.sendInvocation(kickedSession, "UserKicked", 1, packer -> packRoomUser(packer, kicked));
                 }
+                if (seated) roomStateChanged(room);
             }
         } else if (invocationId != null) {
             hub.sendVoidCompletion(session, invocationId);
@@ -947,6 +992,7 @@ class MultiplayerHubActions {
         if (left == null) return;
 
         hub.broadcastToRoom(room, "UserLeft", 1, packer -> packRoomUser(packer, left));
+        if (room.arrangeSlots()) roomStateChanged(room);
         if (room.matchState != null) matchmaking.left(room, userId);
         if (room.hostUserId > 0) {
             hub.broadcastToRoom(room, "HostChanged", 1, packer -> packer.packInt(room.hostUserId));
@@ -1038,6 +1084,7 @@ class MultiplayerHubActions {
             long oldId = room.settings.playlistItemId;
             room.settings.playlistItemId = nextItem.id;
             hub.broadcastToRoom(room, "SettingsChanged", 1, packer -> packRoomSettings(packer, room.settings));
+            dropForbiddenMods(room);
             if (oldId > 0 && oldId != nextItem.id) unreadyAll(room);
         }
 

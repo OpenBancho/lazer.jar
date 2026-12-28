@@ -21,8 +21,8 @@ class UserResponseBuilderTest {
 
     @Test
     void teamHasTheKeysTheGameReads() {
-        assertNull(UserResponseBuilder.teamOf(null));
+        assertNull(UserResponseBuilder.teamOf(null, null));
         assertEquals("{id=4, name=Night Owls, short_name=OWL, flag_url=null}",
-                UserResponseBuilder.teamOf(new User.Team(4, "Night Owls", "OWL")).toString());
+                UserResponseBuilder.teamOf(new User.Team(4, "Night Owls", "OWL", null), null).toString());
     }
 }

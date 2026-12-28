@@ -693,10 +693,10 @@ public class MetadataHub {
             packer.packString(invocationId);
             packer.packInt(3); // ResultKind = NonVoid
 
-            // BeatmapUpdates: [LastProcessedQueueID, BeatmapSetIDs]
+            // BeatmapUpdates: [BeatmapSetIDs, LastProcessedQueueID]
             packer.packArrayHeader(2);
-            packer.packInt(queueId >= 0 ? queueId : 0);
             packer.packArrayHeader(0); // empty updates
+            packer.packInt(Math.max(queueId, 0));
 
             packer.close();
             byte[] msg = encodeLengthPrefixed(baos.toByteArray());

@@ -59,7 +59,7 @@ class LazerCoreTest {
         try (MessageUnpacker unpacker = MessagePack.newDefaultUnpacker(out.toByteArray())) {
             assertEquals(2, unpacker.unpackArrayHeader());
             assertEquals("DT", unpacker.unpackString());
-            assertEquals(1, unpacker.unpackMapHeader());
+            assertEquals(1, unpacker.unpackArrayHeader()); // the number of settings, name and value follow one after the other
             assertEquals("speed_change", unpacker.unpackString());
             assertEquals(1.25, unpacker.unpackDouble(), 1e-9);
         }

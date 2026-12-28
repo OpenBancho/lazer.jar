@@ -460,6 +460,17 @@ public class ContentHandler {
             ctx.status(500).json(Map.of("error", "Database error"));
             return;
         }
+        for (String path : BuiltInWiki.PATHS) {
+            // Only the game can draw the panels of the main page.
+            if (path.equals(BuiltInWiki.MAIN_PAGE) || pages.containsKey(path.toLowerCase(Locale.ROOT))) continue;
+            Map<String, Object> page = new LinkedHashMap<>();
+            page.put("path", path);
+            page.put("title", BuiltInWiki.find(path, db.getConfig()).title());
+            page.put("locale", "en");
+            page.put("updated_at", null);
+            page.put("built_in", true);
+            pages.put(path.toLowerCase(Locale.ROOT), page);
+        }
         ctx.json(pages.values());
     }
 
@@ -472,25 +483,35 @@ public class ContentHandler {
             st.setString(1, path);
             st.setString(2, locale);
             try (ResultSet rs = st.executeQuery()) {
-                if (!rs.next()) {
+                if (rs.next()) {
+                    ctx.json(wikiPage("markdown_page", rs.getString("locale"), path, rs.getString("title"), rs.getString("markdown"), iso(rs.getTimestamp("updated_at"))));
+                    return;
+                }
+                BuiltInWiki.Page page = BuiltInWiki.find(path, db.getConfig());
+                if (page == null) {
                     ctx.status(404).json(Map.of("error", "Wiki page not found"));
                     return;
                 }
-                Map<String, Object> m = new LinkedHashMap<>();
-                m.put("available_locales", List.of(rs.getString("locale")));
-                m.put("layout", "markdown_page");
-                m.put("locale", rs.getString("locale"));
-                m.put("markdown", rs.getString("markdown"));
-                m.put("path", path);
-                m.put("subtitle", null);
-                m.put("tags", List.of());
-                m.put("title", rs.getString("title"));
-                m.put("updated_at", iso(rs.getTimestamp("updated_at")));
-                ctx.json(m);
+                String layout = page.path().equals(BuiltInWiki.MAIN_PAGE) ? "main_page" : "markdown_page";
+                ctx.json(wikiPage(layout, "en", page.path(), page.title(), page.markdown(), null));
             }
         } catch (SQLException e) {
             ctx.status(500).json(Map.of("error", "Database error"));
         }
+    }
+
+    private static Map<String, Object> wikiPage(String layout, String locale, String path, String title, String markdown, String updatedAt) {
+        Map<String, Object> page = new LinkedHashMap<>();
+        page.put("available_locales", List.of(locale));
+        page.put("layout", layout);
+        page.put("locale", locale);
+        page.put("markdown", markdown);
+        page.put("path", path);
+        page.put("subtitle", path.contains("/") ? path.substring(0, path.lastIndexOf('/')).replace('_', ' ') : null);
+        page.put("tags", List.of());
+        page.put("title", title);
+        page.put("updated_at", updatedAt);
+        return page;
     }
 
     /** Names separated by slashes, such as Rules/Multi_accounts, that survive being put into an address. */

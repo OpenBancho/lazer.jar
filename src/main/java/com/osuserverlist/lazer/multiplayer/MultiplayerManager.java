@@ -519,24 +519,6 @@ public class MultiplayerManager {
             }
         }
 
-        if (!room.playlist.isEmpty()) {
-            PlaylistItem current = room.getCurrentPlaylistItem();
-            if (current != null) {
-                item.id = current.id;
-                item.ownerId = current.ownerId;
-                item.playlistOrder = current.playlistOrder;
-                int idx = room.playlist.indexOf(current);
-                if (idx >= 0) {
-                    room.playlist.set(idx, item);
-                } else {
-                    room.playlist.set(0, item);
-                }
-                room.lastActivity = System.currentTimeMillis();
-                addEvent(roomId, userId, item.id, "playlist_item_changed", Map.of("item_id", item.id, "beatmap_id", item.beatmapId));
-                return item;
-            }
-        }
-
         return null;
     }
 
@@ -656,11 +638,29 @@ public class MultiplayerManager {
             s.userId = userId;
             return s;
         });
-        stats.attempts++;
-        stats.totalScore += totalScore;
-        stats.totalAccuracy = ((stats.totalAccuracy * (stats.attempts - 1)) + accuracy) / stats.attempts;
-        stats.maxCombo = Math.max(stats.maxCombo, maxCombo);
-        stats.totalPp += pp;
+        synchronized (stats) {
+            stats.attempts++;
+            stats.attemptsOnItem.merge(playlistItemId, 1, Integer::sum);
+            stats.maxCombo = Math.max(stats.maxCombo, maxCombo);
+            // The best play on each map counts, however often it was tried.
+            long points = 0;
+            double accuracies = 0;
+            float allPp = 0;
+            int maps = 0, passes = 0;
+            for (Long itemId : stats.attemptsOnItem.keySet()) {
+                Map<String, Object> best = getUserPlaylistScore(roomId, itemId, userId);
+                if (best == null) continue;
+                maps++;
+                if (!Boolean.FALSE.equals(best.get("passed"))) passes++;
+                points += best.get("total_score") instanceof Number n ? n.longValue() : 0;
+                accuracies += best.get("accuracy") instanceof Number n ? n.doubleValue() : 0;
+                allPp += best.get("pp") instanceof Number n ? n.floatValue() : 0;
+            }
+            stats.totalScore = points;
+            stats.totalAccuracy = maps == 0 ? 0 : accuracies / maps;
+            stats.totalPp = allPp;
+            stats.completed = passes;
+        }
 
         Room room = rooms.get(roomId);
         if (!live) {

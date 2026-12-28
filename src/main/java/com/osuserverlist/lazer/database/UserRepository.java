@@ -21,7 +21,7 @@ public class UserRepository {
     private static final Logger logger = LoggerFactory.getLogger(UserRepository.class);
 
     /** Accounts as {@link #mapUser} reads them, with their clan. */
-    static final String USER_SELECT = "SELECT u.*, c.name AS clan_name, c.tag AS clan_tag FROM users u LEFT JOIN clans c ON c.id = u.clan_id";
+    static final String USER_SELECT = "SELECT u.*, c.name AS clan_name, c.tag AS clan_tag, c.flag AS clan_flag FROM users u LEFT JOIN clans c ON c.id = u.clan_id";
 
     private final DatabaseManager db;
 
@@ -233,8 +233,8 @@ public class UserRepository {
     public ScoreCounts findScoreCounts(int userId, int mode) {
         ScoreCounts counts = new ScoreCounts();
         String sqlBest = "SELECT COUNT(*) FROM scores WHERE userid = ? AND mode = ? AND status = 2 AND grade != 'F'";
-        String sqlRecent = "SELECT COUNT(*) FROM scores WHERE userid = ? AND mode = ? AND grade != 'F' AND play_time >= DATE_SUB(NOW(), INTERVAL 24 HOUR)";
-        String sqlFirsts = "SELECT COUNT(*) FROM scores s WHERE s.userid = ? AND s.mode = ? AND s.status = 2 AND s.grade != 'F' "
+        String sqlRecent = "SELECT COUNT(*) FROM scores WHERE userid = ? AND mode = ? AND status != -1 AND play_time >= DATE_SUB(NOW(), INTERVAL 24 HOUR)";
+        String sqlFirsts = "SELECT COUNT(*) FROM scores s LEFT JOIN maps m ON m.md5 = s.map_md5 WHERE s.userid = ? AND s.mode = ? AND s.status = 2 AND s.grade != 'F' "
                 + "AND NOT EXISTS ("
                 + "SELECT 1 FROM scores s2 JOIN users u2 ON u2.id = s2.userid "
                 + "WHERE s2.map_md5 = s.map_md5 AND s2.mode = s.mode AND s2.status = 2 AND s2.grade != 'F' "
@@ -462,10 +462,10 @@ public class UserRepository {
         return 0;
     }
 
-    /** The clan from the columns clan_id, clan_name and clan_tag, or null. */
+    /** The clan from the columns clan_id, clan_name, clan_tag and clan_flag, or null. */
     static User.Team mapTeam(ResultSet rs) throws SQLException {
         String name = rs.getString("clan_name");
-        return name == null ? null : new User.Team(rs.getInt("clan_id"), name, rs.getString("clan_tag"));
+        return name == null ? null : new User.Team(rs.getInt("clan_id"), name, rs.getString("clan_tag"), rs.getString("clan_flag"));
     }
 
     User mapUser(ResultSet rs) throws SQLException {

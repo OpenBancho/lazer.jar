@@ -128,6 +128,7 @@ difficulty the players are used to. A mode is only offered once there are 20 of 
   - [x] News articles listing (`/api/v2/news?year=&page=`, staff `PUT`/`DELETE`)
   - [x] Server build changelog stream (`/api/v2/changelog?stream=`, staff `PUT`/`DELETE`)
 - [ ] **Wiki**
+  - [x] Main page, help centre and rules are built in until staff write their own
   - [x] Server rules, FAQ, and tutorials (`/api/v2/wiki/{locale}` lists the pages, `/api/v2/wiki/{locale}/{path}`, staff `PUT`/`DELETE /api/v2/wiki`)
 
 ---

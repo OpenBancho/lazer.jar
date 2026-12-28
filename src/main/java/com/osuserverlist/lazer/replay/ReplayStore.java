@@ -38,6 +38,8 @@ public final class ReplayStore {
     private static volatile Path REPLAY_DIR = Paths.get("data", "replays");
     private static final long SESSION_TTL_MS = 3L * 60 * 60 * 1000;
     private static final int MAX_FRAMES = 400_000;
+    /** LegacyScoreEncoder.LATEST_VERSION of the game: from 30000000 on it is a replay of lazer. */
+    private static final int LAZER_VERSION = 30000019;
     private static final long TICKS_AT_UNIX_EPOCH = 621_355_968_000_000_000L;
 
     private static final ExecutorService WRITER = Executors.newSingleThreadExecutor(r -> {
@@ -187,8 +189,27 @@ public final class ReplayStore {
         }
 
         ScoreInfo info = new ScoreInfo(sc.id, sc.userId, sc.username, sc.mapMd5, sc.mode, sc.n300, sc.n100, sc.n50,
-                sc.ngeki, sc.nkatu, sc.nmiss, sc.score, sc.maxCombo, sc.perfect, sc.mods, sc.playTimeEpochSec * 1000L);
-        return buildOsrFromCompressed(info, stored);
+                sc.ngeki, sc.nkatu, sc.nmiss, sc.lazerScore > 0 ? sc.lazerScore : sc.score, sc.maxCombo, sc.perfect, sc.mods, sc.playTimeEpochSec * 1000L);
+        return buildOsrFromCompressed(info, stored, lazerInfo(sc));
+    }
+
+    /**
+     * What the game appends to a replay of its own: without it the play is taken for one of stable and its points are worked out anew.
+     * Null for a play of stable.
+     */
+    private static byte[] lazerInfo(com.osuserverlist.lazer.models.ScoreRecord sc) throws IOException {
+        if (sc.lazerScore <= 0) return null;
+        java.util.Map<String, Object> info = new java.util.LinkedHashMap<>();
+        info.put("online_id", sc.id);
+        info.put("mods", com.osuserverlist.lazer.handlers.users.UserResponseBuilder.resolveScoreMods(sc));
+        info.put("statistics", sc.details != null ? sc.details.statistics() : com.osuserverlist.lazer.models.ScoreDetails.statistics(sc));
+        info.put("maximum_statistics", sc.details != null && !sc.details.maximumStatistics().isEmpty()
+                ? sc.details.maximumStatistics() : com.osuserverlist.lazer.models.ScoreDetails.maximumStatistics(sc));
+        info.put("client_version", "");
+        info.put("rank", sc.grade == null || sc.grade.isBlank() ? "D" : sc.grade.toUpperCase());
+        info.put("user_id", sc.userId);
+        info.put("total_score_without_mods", sc.details != null ? sc.details.totalScoreWithoutMods() : null);
+        return compress(new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsBytes(info));
     }
 
     /** A complete .osr starts with the game mode (0-3) and a four byte version; the bare stream with the LZMA 0x5D byte. */
@@ -203,15 +224,16 @@ public final class ReplayStore {
     }
 
     static byte[] buildOsr(ScoreInfo s, List<float[]> frames) throws IOException {
-        return buildOsrFromCompressed(s, compress(frameText(frames).getBytes(StandardCharsets.UTF_8)));
+        return buildOsrFromCompressed(s, compress(frameText(frames).getBytes(StandardCharsets.UTF_8)), null);
     }
 
-    static byte[] buildOsrFromCompressed(ScoreInfo s, byte[] data) throws IOException {
+    /** The points are those of lazer when there is something of it to append. */
+    static byte[] buildOsrFromCompressed(ScoreInfo s, byte[] data, byte[] lazerInfo) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         DataOutputStream out = new DataOutputStream(bytes);
 
         writeByte(out, s.mode() % 4);
-        writeInt(out, 20240101);
+        writeInt(out, lazerInfo != null ? LAZER_VERSION : 20240101);
         writeString(out, s.beatmapMd5());
         writeString(out, s.username());
         writeString(out, md5(s.scoreId() + ":" + s.beatmapMd5() + ":" + s.userId()));
@@ -230,7 +252,11 @@ public final class ReplayStore {
 
         writeInt(out, data.length);
         out.write(data);
-        writeLong(out, s.scoreId());
+        writeLong(out, lazerInfo != null ? -1 : s.scoreId());
+        if (lazerInfo != null) {
+            writeInt(out, lazerInfo.length);
+            out.write(lazerInfo);
+        }
         out.flush();
         return bytes.toByteArray();
     }

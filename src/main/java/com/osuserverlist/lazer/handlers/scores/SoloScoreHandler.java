@@ -14,6 +14,7 @@ import com.osuserverlist.lazer.calculators.ScoreSimulator;
 import com.osuserverlist.lazer.config.ServerConfig;
 import com.osuserverlist.lazer.database.DatabaseManager;
 import com.osuserverlist.lazer.models.BeatmapRecord;
+import com.osuserverlist.lazer.models.ScoreDetails;
 import com.osuserverlist.lazer.models.ScoreRecord;
 import com.osuserverlist.lazer.models.User;
 import io.javalin.http.Context;
@@ -264,12 +265,8 @@ public class SoloScoreHandler {
 
         Map<String, Object> statistics = body.get("statistics") instanceof Map<?, ?> st
                 ? (Map<String, Object>) st : new LinkedHashMap<>();
-        int n300 = getStat(statistics, "great", "Great", "300");
-        int n100 = getStat(statistics, "ok", "Ok", "100");
-        int n50 = getStat(statistics, "meh", "Meh", "50");
-        int nmiss = getStat(statistics, "miss", "Miss");
-        int ngeki = getStat(statistics, "perfect", "Perfect");
-        int nkatu = getStat(statistics, "good", "Good");
+        int[] hits = ScoreDetails.columns(rulesetId, statistics);
+        int n300 = hits[0], n100 = hits[1], n50 = hits[2], nmiss = hits[3], ngeki = hits[4], nkatu = hits[5];
 
         BeatmapRecord beatmap = databaseManager.beatmaps().findBeatmapById(beatmapId);
         if (beatmap == null && tokenInfo.beatmapHash != null && !tokenInfo.beatmapHash.isBlank()) {
@@ -302,7 +299,7 @@ public class SoloScoreHandler {
         int effectiveMode = UserResponseBuilder.getEffectiveMode(rulesetId, modsBitmask);
 
         String impossible = ScoreSimulator.impossible(beatmap, effectiveMode, modsList, maxCombo,
-                n300 + n100 + n50 + nmiss + ngeki + nkatu, objectCount, Math.max(totalScore, totalScoreWithoutMods));
+                n300 + n100 + nmiss + (rulesetId % 4 == 2 ? 0 : n50 + ngeki + nkatu), objectCount, Math.max(totalScore, totalScoreWithoutMods));
         if (impossible != null) {
             logger.warn("Rejected an impossible score: user={} map={} reason={}", user.id, beatmapId, impossible);
             ctx.status(422).json(Map.of("error", "Score rejected: " + impossible));
@@ -343,6 +340,7 @@ public class SoloScoreHandler {
             return;
         }
 
+        double exactAccuracy = sim.accuracy == accuracy && body.get("accuracy") instanceof Number sent ? sent.doubleValue() : sim.accuracy;
         accuracy = sim.accuracy;
         rank = sim.grade;
         pp = sim.pp;
@@ -362,7 +360,8 @@ public class SoloScoreHandler {
                 objectCount,
                 timeElapsed,
                 tokenInfo.beatmapHash,
-                modsList
+                modsList,
+                ScoreDetails.of(statistics, maximumStatistics, exactAccuracy, totalScoreWithoutMods)
         );
 
         if (submitResult == null || submitResult.score == null) {
@@ -395,20 +394,22 @@ public class SoloScoreHandler {
         userObj.put("id", user.id);
         userObj.put("username", user.name);
         userObj.put("country_code", user.country != null && !user.country.isBlank() ? user.country.toUpperCase() : "XX");
-        userObj.put("team", UserResponseBuilder.teamOf(user.team));
+        userObj.put("team", UserResponseBuilder.teamOf(user.team, config));
         userObj.put("avatar_url", UserResponseBuilder.getAvatarUrl(user.id, config));
-        userObj.put("cover_url", UserResponseBuilder.getCoverUrl(user.customBanner, config));
+        userObj.put("cover_url", UserResponseBuilder.getCoverUrl(user.customBanner, user.id, config));
         response.put("user", userObj);
 
         response.put("rank", sc.grade);
         response.put("total_score", sc.lazerScore > 0 ? sc.lazerScore : sc.score);
+        response.put("total_score_without_mods", totalScoreWithoutMods);
         response.put("legacy_total_score", sc.score);
-        response.put("accuracy", (double) sc.acc);
+        response.put("accuracy", exactAccuracy);
         response.put("max_combo", sc.maxCombo);
         response.put("mods", modsList);
         response.put("statistics", statistics);
         response.put("maximum_statistics", maximumStatistics);
         response.put("passed", !"F".equalsIgnoreCase(sc.grade));
+        response.put("started_at", DateTimeFormatter.ISO_INSTANT.format(Instant.ofEpochMilli(sc.playTimeEpochSec * 1000 - Math.max(timeElapsed, 1000))));
         response.put("ended_at", DateTimeFormatter.ISO_INSTANT.format(Instant.ofEpochSecond(sc.playTimeEpochSec)));
         response.put("position", submitResult.position);
         response.put("pp", sc.pp > 0 ? (double) sc.pp : null);
@@ -510,7 +511,7 @@ public class SoloScoreHandler {
                     }
                 }
                 if (pos < 0) {
-                    pos = databaseManager.scores().findScoreRank(userSc.mapMd5, mode, userSc.pp, userSc.score);
+                    pos = databaseManager.scores().findScoreRank(userSc.mapMd5, mode, userSc.pp, userSc.shownScore);
                 }
                 userScoreMap = new LinkedHashMap<>();
                 userScoreMap.put("position", pos);
@@ -520,7 +521,8 @@ public class SoloScoreHandler {
 
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("scores", scoreList);
-        resp.put("score_count", scoreList.size());
+        resp.put("score_count", scores.size() < limit ? scores.size()
+                : databaseManager.scores().countBeatmapLeaderboard(beatmapId, mode, type, viewerId, viewerCountry, modsFilter, legacyOnly));
         resp.put("user_score", userScoreMap);
         ctx.status(200).json(resp);
     }

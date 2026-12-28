@@ -101,6 +101,7 @@ public class App {
         UserHandler userHandler = new UserHandler(authService, databaseManager, onlineManager, config);
         UserScoresHandler userScoresHandler = new UserScoresHandler(authService, databaseManager, config);
         RelationshipsHandler relationshipsHandler = new RelationshipsHandler(authService, databaseManager, onlineManager, config);
+        databaseManager.beatmaps().startFetchingDetails();
         com.osuserverlist.lazer.signalr.NotificationHub notificationHub = new com.osuserverlist.lazer.signalr.NotificationHub(authService, databaseManager, onlineManager);
         NotificationsHandler notificationsHandler = new NotificationsHandler(authService, databaseManager, notificationHub, config);
         relationshipsHandler.setNotificationsHandler(notificationsHandler);
@@ -108,6 +109,8 @@ public class App {
         MiscHandler miscHandler = new MiscHandler(config);
         com.osuserverlist.lazer.signalr.SpectatorHub spectatorHub = new com.osuserverlist.lazer.signalr.SpectatorHub(authService, databaseManager, onlineManager);
         ChatHandler chatHandler = new ChatHandler(authService, databaseManager, onlineManager, config, notificationHub);
+        chatHandler.setNotificationsHandler(notificationsHandler);
+        databaseManager.scores().setMedalListener((userId, medal) -> notificationsHandler.createAndPush(userId, "user_achievement_unlock", "achievement", medal.details(userId)));
         SoloScoreHandler soloScoreHandler = new SoloScoreHandler(authService, databaseManager, config, spectatorHub);
         ProfileExtras profileExtras = new ProfileExtras(databaseManager, authService);
         BeatmapSocialHandler beatmapSocialHandler = new BeatmapSocialHandler(authService, databaseManager);
@@ -496,6 +499,7 @@ public class App {
             crossServerBridge.shutdown();
             dailyChallengeService.shutdown();
             settingsReader.shutdownNow();
+            databaseManager.beatmaps().stopFetchingDetails();
             notificationHub.shutdown();
             spectatorHub.shutdown();
             metadataHub.shutdown();

@@ -51,6 +51,9 @@ public class ChatHandler implements Handler {
     private volatile ChatBridgePublisher bridgePublisher;
     private volatile PrivateBridgePublisher privatePublisher;
     private final PublicChannels publicChannels;
+    private volatile NotificationsHandler notifications;
+    /** Per player: up to which message they have read a channel. */
+    private final Map<Integer, Map<Integer, Long>> readMarks = new ConcurrentHashMap<>();
 
     @FunctionalInterface
     public interface ChatBridgePublisher {
@@ -74,6 +77,10 @@ public class ChatHandler implements Handler {
 
     public void setMultiplayerManager(MultiplayerManager manager) {
         this.multiplayerManager = manager;
+    }
+
+    public void setNotificationsHandler(NotificationsHandler notifications) {
+        this.notifications = notifications;
     }
 
     public void setBridgePublisher(ChatBridgePublisher publisher, PrivateBridgePublisher privatePublisher) {
@@ -258,6 +265,8 @@ public class ChatHandler implements Handler {
             }
         }
 
+        // Whoever closed the talk gets it back.
+        if (pmPair != null) getOrCreatePmChannel(pmPair[0], pmPair[1]);
         Map<String, Object> message = storeAndBroadcastMessage(channelId, user, content, isAction, uuid, true);
 
         logger.info("Chat message [{}] sent by user {} ({}) in channel {}: {}",
@@ -327,11 +336,11 @@ public class ChatHandler implements Handler {
         }
 
         int channelId = getOrCreatePmChannel(user.id, targetId);
-        Map<String, Object> ch = describe(channelId, user.id, true);
         Map<String, Object> message = storeAndBroadcastMessage(channelId, user, content, isAction, uuid, true);
 
         Map<String, Object> resp = new LinkedHashMap<>();
-        resp.put("channel", ch);
+        resp.put("new_channel_id", channelId);
+        resp.put("channel", describe(channelId, user.id, true));
         resp.put("message", message);
         ctx.status(200).json(resp);
     }
@@ -372,11 +381,12 @@ public class ChatHandler implements Handler {
                 ctx.status(403).json(Map.of("error", "Cannot open channel with this user"));
                 return;
             }
-            int channelId = getOrCreatePmChannel(user.id, targetId);
+            // The other one sees the talk with the first message.
+            int channelId = pmChannel(user.id, targetId);
+            joinPmChannel(user.id, channelId);
             Map<String, Object> ch = describe(channelId, user.id, true);
-            if (notificationHub != null) {
-                notificationHub.notifyChannelJoin(user.id, ch);
-            }
+            List<Map<String, Object>> history = channelMessages.getOrDefault(channelId, List.of());
+            ch.put("recent_messages", List.copyOf(history).subList(Math.max(0, history.size() - 50), history.size()));
             ctx.status(200).json(ch);
             return;
         }
@@ -457,8 +467,25 @@ public class ChatHandler implements Handler {
             allMessages.remove(0);
         }
 
+        markRead(user.id, channelId, messageId);
+
         if (notificationHub != null) {
             notificationHub.broadcastChatMessage(message, uid -> canAccessChannel(uid, channelId));
+        }
+        int[] pair = pmPairsByChannel.get(channelId);
+        NotificationsHandler bell = this.notifications;
+        if (pair != null && bell != null) {
+            int reader = pair[0] == user.id ? pair[1] : pair[0];
+            if (!isBlockedEitherWay(user.id, reader)) {
+                Map<String, Object> details = new LinkedHashMap<>();
+                details.put("channel_id", channelId);
+                details.put("user_id", user.id);
+                details.put("username", user.name);
+                details.put("title", content.length() > 100 ? content.substring(0, 100) + "…" : content);
+                details.put("type", "pm");
+                details.put("cover_url", UserResponseBuilder.getAvatarUrl(user.id, config));
+                bell.pushPrivateMessage(reader, details);
+            }
         }
         if (publishBridge) publish(channelId, user, new Action(content, isAction).forStable());
         return message;
@@ -549,7 +576,19 @@ public class ChatHandler implements Handler {
         ctx.status(200).json(Map.of("success", true));
     }
 
+    private void markRead(int userId, int channelId, long messageId) {
+        if (userId > 0) readMarks.computeIfAbsent(userId, k -> new ConcurrentHashMap<>()).merge(channelId, messageId, Math::max);
+    }
+
     public void handleMarkAsRead(@NotNull Context ctx) {
+        int userId = resolveUserId(ctx);
+        int channelId = parseChannelId(ctx.pathParam("channel_id"));
+        String message = ctx.pathParam("message_id");
+        if (userId > 0 && message.matches("\\d{1,18}") && canAccessChannel(userId, channelId)) {
+            markRead(userId, channelId, Long.parseLong(message));
+            NotificationsHandler bell = this.notifications;
+            if (bell != null && pmPairsByChannel.containsKey(channelId)) bell.markPrivateMessageRead(userId, channelId);
+        }
         ctx.status(200).json(Map.of("success", true));
     }
 
@@ -595,6 +634,10 @@ public class ChatHandler implements Handler {
         channel.put("type", type);
         channel.put("moderated", false);
         channel.put("joined", joined);
+        channel.put("message_length_limit", MAX_MESSAGE_LENGTH);
+        List<Map<String, Object>> history = channelMessages.get(channelId);
+        channel.put("last_message_id", history == null || history.isEmpty() ? null : history.getLast().get("message_id"));
+        channel.put("last_read_id", readMarks.getOrDefault(viewerId, Map.of()).get(channelId));
         // The game needs to know who a private channel is with.
         if (pair != null) channel.put("users", List.of(pair[0], pair[1]));
         return channel;
@@ -616,7 +659,7 @@ public class ChatHandler implements Handler {
         senderObj.put("avatar_url", avatarUrl);
         senderObj.put("custom_avatar_url", avatarUrl);
 
-        String coverUrl = UserResponseBuilder.getCoverUrl(user.customBanner, config);
+        String coverUrl = UserResponseBuilder.getCoverUrl(user.customBanner, user.id, config);
         Map<String, Object> cover = new LinkedHashMap<>();
         cover.put("custom_url", coverUrl);
         cover.put("url", coverUrl);
@@ -625,7 +668,7 @@ public class ChatHandler implements Handler {
         senderObj.put("cover_url", coverUrl);
 
         senderObj.put("is_active", true);
-        senderObj.put("is_bot", false);
+        senderObj.put("is_bot", UserResponseBuilder.isBot(user.id));
         senderObj.put("is_deleted", false);
         senderObj.put("is_online", true);
         senderObj.put("is_supporter", user.donorEnd > (System.currentTimeMillis() / 1000));
@@ -633,18 +676,29 @@ public class ChatHandler implements Handler {
         return senderObj;
     }
 
+    /** The private channel of two players, open for both of them from now on. */
     private int getOrCreatePmChannel(int userA, int userB) {
+        int channelId = pmChannel(userA, userB);
+        joinPmChannel(userA, channelId);
+        joinPmChannel(userB, channelId);
+        return channelId;
+    }
+
+    /** Opens the talk for one of the two. A game that does not show it yet does so at once. */
+    private void joinPmChannel(int userId, int channelId) {
+        boolean isNew = userJoinedChannels.computeIfAbsent(userId, k -> ConcurrentHashMap.newKeySet()).add(channelId);
+        if (isNew && notificationHub != null) notificationHub.notifyChannelJoin(userId, describe(channelId, userId, true));
+    }
+
+    private int pmChannel(int userA, int userB) {
         int lo = Math.min(userA, userB);
         int hi = Math.max(userA, userB);
         String key = lo + ":" + hi;
-        int channelId = pmChannelsByPair.computeIfAbsent(key, k -> {
+        return pmChannelsByPair.computeIfAbsent(key, k -> {
             int id = nextPmChannelId.getAndIncrement();
             pmPairsByChannel.put(id, new int[] { lo, hi });
             return id;
         });
-        userJoinedChannels.computeIfAbsent(userA, k -> ConcurrentHashMap.newKeySet()).add(channelId);
-        userJoinedChannels.computeIfAbsent(userB, k -> ConcurrentHashMap.newKeySet()).add(channelId);
-        return channelId;
     }
 
     private boolean acceptsMessages(User target, User sender) {

@@ -189,7 +189,7 @@ public class NotificationHub {
         Set<NotificationSession> set = userSessions.get(userId);
         if (set == null) return;
         for (NotificationSession s : set) {
-            sendEvent(s, "notification.new", notification);
+            sendEvent(s, "new", notification);
         }
     }
 

@@ -11,6 +11,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Deque;
+import com.osuserverlist.lazer.database.MatchmakingRepository;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -154,9 +155,9 @@ final class RankedPlayMatch extends MatchmakingMatch {
         state.winningUserId = winner;
         if (played && rated) {
             state.rate();
-            Map<Integer, Integer> ratings = new HashMap<>();
-            state.users.forEach((id, user) -> ratings.put(id, user.ratingAfter));
-            owner.repository.saveRatings(pool.id(), ratings);
+            Map<Integer, MatchmakingRepository.Result> results = new HashMap<>();
+            state.users.forEach((id, user) -> results.put(id, new MatchmakingRepository.Result(user.ratingAfter, 0, id.equals(winner))));
+            owner.repository.saveResults(pool.id(), results);
         }
         end(ENDED);
     }

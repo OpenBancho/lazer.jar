@@ -17,8 +17,6 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Timestamp;
-import java.time.format.DateTimeFormatter;
 import java.util.*;
 
 /**
@@ -175,45 +173,15 @@ public class UserExtrasHandler {
         ctx.json(Map.of("beatmaps_passed", beatmaps));
     }
 
-    /** GET /users/{user_id}/recent_activity -- S/SS clears that sit on a leaderboard. */
+    /** GET /users/{user_id}/recent_activity */
     public void handleRecentActivity(@NotNull Context ctx) {
         User user = resolveUser(ctx);
         if (user == null) return;
-        int limit = intQuery(ctx, "limit", 20, 50);
-        int offset = intQuery(ctx, "offset", 0, 10000);
-        String sql = """
-                SELECT s.id, s.grade, s.mode, s.play_time, m.id AS map_id, m.artist, m.title, m.version,
-                       (SELECT COUNT(*) + 1 FROM scores o JOIN users ou ON ou.id = o.userid AND (ou.priv & 1) = 1 WHERE o.map_md5 = s.map_md5 AND o.mode = s.mode
-                          AND o.status = 2 AND o.grade != 'F' AND IF(s.mode >= 4, o.pp > s.pp, o.score > s.score)) AS board_rank
-                FROM scores s JOIN maps m ON m.md5 = s.map_md5
-                WHERE s.userid = ? AND s.status = 2 AND s.grade IN ('S','SH','X','XH')
-                ORDER BY s.play_time DESC LIMIT ? OFFSET ?
-                """;
-        List<Map<String, Object>> events = new ArrayList<>();
-        try (Connection conn = db.getConnection(); PreparedStatement st = conn.prepareStatement(sql)) {
-            st.setInt(1, user.id);
-            st.setInt(2, limit);
-            st.setInt(3, offset);
-            try (ResultSet rs = st.executeQuery()) {
-                while (rs.next()) {
-                    Map<String, Object> e = new LinkedHashMap<>();
-                    Timestamp ts = rs.getTimestamp("play_time");
-                    e.put("id", rs.getLong("id"));
-                    e.put("type", "rank");
-                    e.put("created_at", ts == null ? null : DateTimeFormatter.ISO_INSTANT.format(ts.toInstant()));
-                    e.put("scoreRank", rs.getString("grade"));
-                    e.put("rank", rs.getInt("board_rank"));
-                    e.put("mode", BeatmapHandler.modeToString(rs.getInt("mode") % 4));
-                    e.put("beatmap", Map.of(
-                            "title", rs.getString("artist") + " - " + rs.getString("title") + " [" + rs.getString("version") + "]",
-                            "url", "/beatmaps/" + rs.getInt("map_id")));
-                    e.put("user", Map.of("username", user.name, "url", "/users/" + user.id));
-                    events.add(e);
-                }
-            }
+        try (Connection conn = db.getConnection()) {
+            ctx.json(RecentActivity.of(conn, user, intQuery(ctx, "offset", 0, 10000), intQuery(ctx, "limit", 20, 50)));
         } catch (SQLException e) {
-            logger.error("recent_activity failed: {}", e.getMessage());
+            logger.error("The recent activity of user {} could not be read: {}", user.id, e.getMessage());
+            ctx.json(List.of());
         }
-        ctx.json(events);
     }
 }

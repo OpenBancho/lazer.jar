@@ -168,7 +168,35 @@ public class NotificationsHandler implements Handler {
         ctx.status(200).json(Map.of());
     }
 
-    /** Persists a notification row and pushes {@code notification.new} live if the user is connected. */
+    /** One entry per talk: as long as it is unread, a further message replaces the last one. */
+    public void pushPrivateMessage(int userId, Map<String, Object> details) {
+        if (db == null) return;
+        try (Connection conn = db.getConnection();
+             PreparedStatement st = conn.prepareStatement("DELETE FROM lazer_notifications WHERE user_id = ? AND name = 'channel_message'"
+                     + " AND is_read = 0 AND JSON_EXTRACT(details_json, '$.channel_id') = ?")) {
+            st.setInt(1, userId);
+            st.setInt(2, (int) details.get("channel_id"));
+            st.executeUpdate();
+        } catch (SQLException e) {
+            logger.warn("Could not replace the notification of a private message for user {}: {}", userId, e.getMessage());
+        }
+        createAndPush(userId, "channel_message", "channel", details);
+    }
+
+    public void markPrivateMessageRead(int userId, int channelId) {
+        if (db == null) return;
+        try (Connection conn = db.getConnection();
+             PreparedStatement st = conn.prepareStatement("UPDATE lazer_notifications SET is_read = 1 WHERE user_id = ? AND name = 'channel_message'"
+                     + " AND is_read = 0 AND JSON_EXTRACT(details_json, '$.channel_id') = ?")) {
+            st.setInt(1, userId);
+            st.setInt(2, channelId);
+            st.executeUpdate();
+        } catch (SQLException e) {
+            logger.warn("Could not mark the private messages of user {} as read: {}", userId, e.getMessage());
+        }
+    }
+
+    /** Persists a notification row and pushes it live, as the event {@code new}, if the user is connected. */
     public Map<String, Object> createAndPush(int userId, String name, String category, Map<String, Object> details) {
         if (db == null || userId <= 0 || name == null || name.isBlank()) return null;
         String safeCategory = (category == null || category.isBlank()) ? "system" : category;
@@ -215,7 +243,15 @@ public class NotificationsHandler implements Handler {
         m.put("category", category != null ? category : "system");
         m.put("is_read", isRead);
         m.put("created_at", DateTimeFormatter.ISO_INSTANT.format(createdAt != null ? createdAt : Instant.now()));
-        m.put("details", details != null ? details : Collections.emptyMap());
+        Map<String, Object> known = details != null ? details : Collections.emptyMap();
+        // What the notification is about, for the game: a talk, a player, a medal, or nothing in particular.
+        String about = known.containsKey("channel_id") ? "channel" : known.containsKey("achievement_id") ? "achievement"
+                : known.containsKey("user_id") ? "user" : "system";
+        Object number = known.get(about.equals("system") ? "id" : about + "_id");
+        m.put("object_type", about);
+        m.put("object_id", number instanceof Number n ? n.longValue() : 0L);
+        m.put("source_user_id", known.get("user_id") instanceof Number n ? n.longValue() : 0L);
+        m.put("details", known);
         return m;
     }
 

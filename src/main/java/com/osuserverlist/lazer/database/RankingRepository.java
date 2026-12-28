@@ -46,14 +46,14 @@ public class RankingRepository {
      */
     private static final String TEAM_SELECT = """
             SELECT * FROM (
-                SELECT c.id AS clan_id, c.name AS clan_name, c.tag AS clan_tag, COUNT(*) AS members,
+                SELECT c.id AS clan_id, c.name AS clan_name, c.tag AS clan_tag, c.flag AS clan_flag, COUNT(*) AS members,
                        COALESCE(SUM(s.pp), 0) AS performance, COALESCE(SUM(s.rscore), 0) AS ranked_score,
                        COALESCE(SUM(s.plays), 0) AS play_count,
                        ROW_NUMBER() OVER (ORDER BY COALESCE(SUM(s.pp), 0) DESC, c.id) AS position
                 FROM clans c
                 JOIN users u ON u.clan_id = c.id AND (u.priv & 3) = 3
                 LEFT JOIN stats s ON s.id = u.id AND s.mode = ?
-                GROUP BY c.id, c.name, c.tag
+                GROUP BY c.id, c.name, c.tag, c.flag
             ) t
             """;
 
@@ -131,7 +131,7 @@ public class RankingRepository {
         StringBuilder sql = new StringBuilder("""
                 SELECT u.id AS user_id, u.name AS user_name, u.safe_name, u.country AS user_country,
                        u.donor_end, u.creation_time, u.latest_activity, u.custom_banner, u.priv,
-                       u.clan_id, c.name AS clan_name, c.tag AS clan_tag,
+                       u.clan_id, c.name AS clan_name, c.tag AS clan_tag, c.flag AS clan_flag,
                        s.tscore, s.rscore, s.pp, s.plays, s.playtime, s.acc, s.max_combo, s.total_hits,
                        s.xh_count, s.x_count, s.sh_count, s.s_count, s.a_count
                 FROM stats s

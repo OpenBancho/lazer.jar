@@ -362,10 +362,10 @@ public class SpectatorHub {
         Value stateVal = null;
 
         if (argCount >= 2) {
-            scoreTokenVal = unpacker.unpackValue();
-            stateVal = unpacker.unpackValue();
+            scoreTokenVal = GameValues.read(unpacker);
+            stateVal = GameValues.read(unpacker);
         } else if (argCount == 1) {
-            stateVal = unpacker.unpackValue();
+            stateVal = GameValues.read(unpacker);
         }
 
         if (session.userId > 0 && stateVal != null) {
@@ -392,13 +392,13 @@ public class SpectatorHub {
         if ("SendFrameDataV2".equalsIgnoreCase(target)) {
             if (argCount >= 2) {
                 unpacker.unpackValue(); // scoreToken
-                bundleVal = unpacker.unpackValue(); // FrameDataBundle
+                bundleVal = GameValues.read(unpacker); // FrameDataBundle
             } else if (argCount == 1) {
-                bundleVal = unpacker.unpackValue();
+                bundleVal = GameValues.read(unpacker);
             }
         } else {
             if (argCount >= 1) {
-                bundleVal = unpacker.unpackValue();
+                bundleVal = GameValues.read(unpacker);
             }
         }
 
@@ -441,7 +441,7 @@ public class SpectatorHub {
             finalStateValue = createModifiedSpectatorState(existingState, finalStateInt);
         } else {
             if (argCount >= 1) {
-                finalStateValue = unpacker.unpackValue();
+                finalStateValue = GameValues.read(unpacker);
             }
         }
 
@@ -702,7 +702,7 @@ public class SpectatorHub {
 
             packer.packArrayHeader(2);
             packer.packInt(userId);
-            packer.packValue(payloadValue);
+            GameValues.write(packer, payloadValue);
 
             packer.close();
             return encodeLengthPrefixed(baos.toByteArray());

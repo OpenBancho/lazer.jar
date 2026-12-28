@@ -13,6 +13,7 @@ import com.osuserverlist.lazer.calculators.ScoreSimulator;
 import com.osuserverlist.lazer.config.ServerConfig;
 import com.osuserverlist.lazer.database.DatabaseManager;
 import com.osuserverlist.lazer.models.BeatmapRecord;
+import com.osuserverlist.lazer.models.ScoreDetails;
 import com.osuserverlist.lazer.models.MultiplayerRoomData.*;
 import com.osuserverlist.lazer.models.ScoreRecord;
 import com.osuserverlist.lazer.models.User;
@@ -102,24 +103,24 @@ public class RoomHandler implements Handler {
         try {
             JsonNode body = mapper.readTree(ctx.body());
             if (body != null) {
-                if (body.has("name")) name = body.get("name").asText();
-                if (body.has("password")) password = body.get("password").asText();
-                if (body.has("category")) category = body.get("category").asText();
-                if (body.has("type")) matchType = RoomResponseMapper.parseMatchType(body.get("type").asText());
-                if (body.has("queue_mode")) queueMode = RoomResponseMapper.parseQueueMode(body.get("queue_mode").asText());
+                if (body.hasNonNull("name")) name = body.get("name").asText();
+                if (body.hasNonNull("password")) password = body.get("password").asText();
+                if (body.hasNonNull("category")) category = body.get("category").asText();
+                if (body.hasNonNull("type")) matchType = RoomResponseMapper.parseMatchType(body.get("type").asText());
+                if (body.hasNonNull("queue_mode")) queueMode = RoomResponseMapper.parseQueueMode(body.get("queue_mode").asText());
                 if (body.has("duration") && !body.get("duration").isNull()) duration = body.get("duration").asInt();
                 if (body.has("max_attempts") && !body.get("max_attempts").isNull()) maxAttempts = body.get("max_attempts").asInt();
-                if (body.has("auto_skip")) autoSkip = body.get("auto_skip").asBoolean();
-                if (body.has("auto_start_duration")) autoStartDurationMs = body.get("auto_start_duration").asLong() * 1000L;
+                if (body.hasNonNull("auto_skip")) autoSkip = body.get("auto_skip").asBoolean();
+                if (body.hasNonNull("auto_start_duration")) autoStartDurationMs = body.get("auto_start_duration").asLong() * 1000L;
 
                 JsonNode playlistNode = body.get("playlist");
                 if (playlistNode != null && playlistNode.isArray() && playlistNode.size() > 0) {
                     for (JsonNode itemNode : playlistNode) {
                         PlaylistItem item = new PlaylistItem();
-                        if (itemNode.has("beatmap_id")) item.beatmapId = itemNode.get("beatmap_id").asInt();
-                        if (itemNode.has("ruleset_id")) item.rulesetId = itemNode.get("ruleset_id").asInt();
-                        if (itemNode.has("beatmap_checksum")) item.beatmapChecksum = itemNode.get("beatmap_checksum").asText();
-                        if (itemNode.has("freestyle")) item.freestyle = itemNode.get("freestyle").asBoolean();
+                        if (itemNode.hasNonNull("beatmap_id")) item.beatmapId = itemNode.get("beatmap_id").asInt();
+                        if (itemNode.hasNonNull("ruleset_id")) item.rulesetId = itemNode.get("ruleset_id").asInt();
+                        if (itemNode.hasNonNull("beatmap_checksum")) item.beatmapChecksum = itemNode.get("beatmap_checksum").asText();
+                        if (itemNode.hasNonNull("freestyle")) item.freestyle = itemNode.get("freestyle").asBoolean();
                         if (itemNode.has("required_mods") && itemNode.get("required_mods").isArray()) {
                             for (JsonNode m : itemNode.get("required_mods")) {
                                 item.requiredMods.add(mapper.convertValue(m, Map.class));
@@ -217,7 +218,7 @@ public class RoomHandler implements Handler {
         if (password == null) {
             try {
                 JsonNode body = mapper.readTree(ctx.body());
-                if (body != null && body.has("password")) password = body.get("password").asText();
+                if (body != null && body.hasNonNull("password")) password = body.get("password").asText();
             } catch (Exception ignored) {}
         }
 
@@ -264,6 +265,7 @@ public class RoomHandler implements Handler {
             entry.put("user_id", stats.userId);
             entry.put("room_id", roomId);
             entry.put("total_score", stats.totalScore);
+            entry.put("completed", stats.completed);
             entry.put("total_attempts", stats.attempts);
             entry.put("attempts", stats.attempts);
             entry.put("accuracy", stats.totalAccuracy);
@@ -429,8 +431,14 @@ public class RoomHandler implements Handler {
         }
 
         int currentUserId = resolveUserId(ctx);
-        List<Map<String, Object>> scores = multiplayerManager.getPlaylistScores(roomId, playlistItemId);
-        Map<String, Object> userScore = (currentUserId > 0) ? multiplayerManager.getUserPlaylistScore(roomId, playlistItemId, currentUserId) : null;
+        List<Map<String, Object>> scores = new ArrayList<>();
+        Map<String, Object> userScore = null;
+        for (Map<String, Object> stored : multiplayerManager.getPlaylistScores(roomId, playlistItemId)) {
+            Map<String, Object> score = new LinkedHashMap<>(stored);
+            score.put("position", scores.size() + 1);
+            scores.add(score);
+            if (currentUserId > 0 && scoreUserId(score) == currentUserId) userScore = score;
+        }
 
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("scores", scores);
@@ -715,12 +723,8 @@ public class RoomHandler implements Handler {
 
         Map<String, Object> statistics = body.get("statistics") instanceof Map<?, ?> st
                 ? (Map<String, Object>) st : new LinkedHashMap<>();
-        int n300 = RoomResponseMapper.getStat(statistics, "great", "Great", "300");
-        int n100 = RoomResponseMapper.getStat(statistics, "ok", "Ok", "100");
-        int n50 = RoomResponseMapper.getStat(statistics, "meh", "Meh", "50");
-        int nmiss = RoomResponseMapper.getStat(statistics, "miss", "Miss");
-        int ngeki = RoomResponseMapper.getStat(statistics, "perfect", "Perfect");
-        int nkatu = RoomResponseMapper.getStat(statistics, "good", "Good");
+        int[] hits = ScoreDetails.columns(rulesetId, statistics);
+        int n300 = hits[0], n100 = hits[1], n50 = hits[2], nmiss = hits[3], ngeki = hits[4], nkatu = hits[5];
 
         BeatmapRecord beatmap = databaseManager.beatmaps().findBeatmapById(token.beatmapId);
         if (beatmap == null && token.beatmapHash != null && !token.beatmapHash.isBlank()) {
@@ -754,7 +758,7 @@ public class RoomHandler implements Handler {
         int effectiveMode = UserResponseBuilder.getEffectiveMode(rulesetId, modsBitmask);
 
         String impossible = ScoreSimulator.impossible(beatmap, effectiveMode, modsList, maxCombo,
-                n300 + n100 + n50 + nmiss + ngeki + nkatu, objectCount, Math.max(totalScore, totalScoreWithoutMods));
+                n300 + n100 + nmiss + (rulesetId % 4 == 2 ? 0 : n50 + ngeki + nkatu), objectCount, Math.max(totalScore, totalScoreWithoutMods));
         if (impossible != null) {
             logger.warn("Rejected an impossible score: user={} map={} reason={}", user.id, token.beatmapId, impossible);
             ctx.status(422).json(Map.of("error", "Score rejected: " + impossible));
@@ -791,6 +795,7 @@ public class RoomHandler implements Handler {
             ctx.status(400).json(Map.of("error", "Invalid score submission"));
             return;
         }
+        double exactAccuracy = sim.accuracy == accuracy && body.get("accuracy") instanceof Number sent ? sent.doubleValue() : sim.accuracy;
         accuracy = sim.accuracy;
         rank = sim.grade;
         pp = sim.pp;
@@ -810,7 +815,8 @@ public class RoomHandler implements Handler {
                 objectCount,
                 timeElapsed,
                 token.beatmapHash,
-                modsList
+                modsList,
+                ScoreDetails.of(statistics, maximumStatistics, exactAccuracy, totalScoreWithoutMods)
         );
 
         if (submitResult == null || submitResult.score == null) {
@@ -840,22 +846,22 @@ public class RoomHandler implements Handler {
         userObj.put("id", user.id);
         userObj.put("username", user.name);
         userObj.put("country_code", user.country != null && !user.country.isBlank() ? user.country.toUpperCase() : "XX");
-        userObj.put("team", UserResponseBuilder.teamOf(user.team));
+        userObj.put("team", UserResponseBuilder.teamOf(user.team, config));
         userObj.put("avatar_url", UserResponseBuilder.getAvatarUrl(user.id, config));
-        userObj.put("cover_url", UserResponseBuilder.getCoverUrl(user.customBanner, config));
+        userObj.put("cover_url", UserResponseBuilder.getCoverUrl(user.customBanner, user.id, config));
         scoreMap.put("user", userObj);
 
         scoreMap.put("rank", rank);
         scoreMap.put("total_score", totalScore);
-        scoreMap.put("legacy_total_score", totalScoreWithoutMods);
-        scoreMap.put("accuracy", (double) accuracy);
+        scoreMap.put("total_score_without_mods", totalScoreWithoutMods);
+        scoreMap.put("accuracy", exactAccuracy);
         scoreMap.put("max_combo", maxCombo);
         scoreMap.put("mods", modsList);
         scoreMap.put("statistics", statistics != null ? statistics : Map.of());
         scoreMap.put("maximum_statistics", maximumStatistics);
         scoreMap.put("passed", passed);
+        scoreMap.put("started_at", ISO_FORMATTER.format(Instant.ofEpochMilli(token.createdAtEpochMs)));
         scoreMap.put("ended_at", ISO_FORMATTER.format(Instant.now()));
-        scoreMap.put("position", (submitResult != null) ? submitResult.position : 1);
         scoreMap.put("pp", pp > 0 ? (double) pp : null);
         scoreMap.put("has_replay", false);
         scoreMap.put("ranked", beatmap != null && beatmap.status > 0);
@@ -871,6 +877,12 @@ public class RoomHandler implements Handler {
         }
 
         multiplayerManager.recordScore(roomId, playlistItemId, scoreMap, user.id, totalScore, accuracy, maxCombo, pp);
+        // The place of the player in this room, not that on the map.
+        Map<String, Object> answer = new LinkedHashMap<>(scoreMap);
+        List<Map<String, Object>> ranked = multiplayerManager.getPlaylistScores(roomId, playlistItemId);
+        for (int i = 0; i < ranked.size(); i++) {
+            if (scoreUserId(ranked.get(i)) == user.id) answer.put("position", i + 1);
+        }
 
         if (spectatorHub != null) {
             spectatorHub.notifyScoreProcessed(user.id, scoreId);
@@ -880,7 +892,7 @@ public class RoomHandler implements Handler {
 
         ctx.status(200);
         ctx.contentType("application/json");
-        ctx.json(scoreMap);
+        ctx.json(answer);
     }
 
     public Map<String, Object> formatRoom(Room room, int currentUserId, boolean includePlaylist) {

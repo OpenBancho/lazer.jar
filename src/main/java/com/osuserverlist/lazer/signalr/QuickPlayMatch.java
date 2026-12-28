@@ -6,6 +6,7 @@ import com.osuserverlist.lazer.models.MatchmakingData.QuickPlayUser;
 import com.osuserverlist.lazer.models.MultiplayerRoomData.PlaylistItem;
 import com.osuserverlist.lazer.models.MultiplayerRoomData.Room;
 
+import com.osuserverlist.lazer.database.MatchmakingRepository;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
@@ -111,6 +112,12 @@ final class QuickPlayMatch extends MatchmakingMatch {
 
     private void finish() {
         state.updatePlacements();
+        // A match that was over before anybody played says nothing about anybody.
+        if (state.users.values().stream().anyMatch(user -> !user.rounds.isEmpty())) {
+            Map<Integer, MatchmakingRepository.Result> results = new HashMap<>();
+            state.users.forEach((id, user) -> results.put(id, new MatchmakingRepository.Result(MatchmakingRepository.START_RATING, user.points, user.placement == 1)));
+            owner.repository.saveResults(pool.id(), results);
+        }
         end(ENDED);
     }
 }

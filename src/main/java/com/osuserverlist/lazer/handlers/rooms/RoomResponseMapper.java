@@ -129,8 +129,9 @@ public class RoomResponseMapper {
                 for (PlaylistItem item : room.playlist) {
                     Map<String, Object> itAttempt = new LinkedHashMap<>();
                     itAttempt.put("id", (int) item.id);
-                    itAttempt.put("attempts", userAttempts.attempts);
-                    itAttempt.put("passed", true);
+                    itAttempt.put("attempts", userAttempts.attemptsOnItem.getOrDefault(item.id, 0));
+                    Map<String, Object> best = multiplayerManager.getUserPlaylistScore(room.roomId, item.id, currentUserId);
+                    itAttempt.put("passed", best != null && !Boolean.FALSE.equals(best.get("passed")));
                     attemptsList.add(itAttempt);
                 }
             }
@@ -155,6 +156,7 @@ public class RoomResponseMapper {
         map.put("playlist_order", item.playlistOrder);
         map.put("star_rating", item.starRating);
         map.put("freestyle", item.freestyle);
+        map.put("played_at", item.playedAt == null ? null : ISO_FORMATTER.format(Instant.ofEpochMilli(item.playedAt)));
 
         BeatmapRecord br = databaseManager.beatmaps().findBeatmapById(item.beatmapId);
         if (br == null && item.beatmapChecksum != null && !item.beatmapChecksum.isBlank()) {

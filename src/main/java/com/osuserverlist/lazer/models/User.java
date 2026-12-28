@@ -28,6 +28,6 @@ public class User {
     public boolean emailVerified = true;
     public Team team;
 
-    /** The clan of a player; the game calls it a team. */
-    public record Team(int id, String name, String tag) {}
+    /** The clan of a player; the game calls it a team. @param flag path of the picture its owner uploaded on the website, or null */
+    public record Team(int id, String name, String tag, String flag) {}
 }

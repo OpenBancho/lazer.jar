@@ -57,8 +57,9 @@ public class ScoreSimulator {
                 double num = n300 + n100 * 0.5;
                 yield (float) (totalHits > 0 ? (num / totalHits) : 0.0);
             }
-            case 2 -> { // Catch: (N300 + N100 + N50) / totalHits
-                yield (float) (totalHits > 0 ? ((double) (n300 + n100 + n50) / totalHits) : 0.0);
+            case 2 -> { // Catch: (N300 + N100 + N50) / (totalHits + Nkatu)
+                int all = totalHits + nkatu; // nkatu: droplets that were not caught
+                yield (float) (all > 0 ? ((double) (n300 + n100 + n50) / all) : 0.0);
             }
             case 3 -> { // Mania: (300*Ngeki + 300*N300 + 200*Nkatu + 100*N100 + 50*N50) / (300 * total)
                 int maniaTotal = ngeki + n300 + nkatu + n100 + n50 + nmiss;

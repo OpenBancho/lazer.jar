@@ -61,7 +61,7 @@ class MatchmakingTest {
         }
 
         @Override public int findRating(int userId, int poolId) { return ratings.getOrDefault(userId, START_RATING); }
-        @Override public void saveRatings(int poolId, Map<Integer, Integer> changed) { ratings.putAll(changed); }
+        @Override public void saveResults(int poolId, Map<Integer, Result> results) { results.forEach((id, result) -> ratings.put(id, result.rating())); }
         @Override public List<int[]> ratingDistribution(int poolId) { return List.of(new int[] {1500, 2}); }
         @Override public boolean isBlockedEitherWay(int a, int b) { return blocked.contains(a) || blocked.contains(b); }
     }

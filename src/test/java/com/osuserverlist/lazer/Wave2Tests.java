@@ -55,8 +55,9 @@ class Wave2Tests {
             // Key 5: TeamVersusRoomState
             ArrayValue roomMatchState = arr.get(5).asArrayValue();
             assertEquals(0, roomMatchState.get(0).asIntegerValue().asInt());
-            Map<Value, Value> teams = roomMatchState.get(1).asArrayValue().get(0).asMapValue().map();
+            ArrayValue teams = roomMatchState.get(1).asArrayValue().get(0).asArrayValue();
             assertEquals(2, teams.size());
+            assertEquals("Team Blue", teams.get(1).asArrayValue().get(1).asStringValue().asString());
 
             // Key 7: ActiveCountdowns
             ArrayValue cds = arr.get(7).asArrayValue();

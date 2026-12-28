@@ -15,7 +15,9 @@ import org.slf4j.LoggerFactory;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -51,14 +53,8 @@ public final class MultiplayerHubCodec {
             packer.packNil();
         }
 
-        // Key 5: MatchState (union tag 0 = TeamVersusRoomState when matchType == 2)
-        if (room.matchState != null) {
-            MatchmakingCodec.packState(packer, room.matchState);
-        } else if (room.settings.matchType == 2) {
-            packTeamVersusRoomState(packer);
-        } else {
-            packer.packNil();
-        }
+        // Key 5: MatchState
+        packMatchState(packer, room);
 
         // Key 6: Playlist
         packer.packArrayHeader(room.playlist.size());
@@ -77,15 +73,41 @@ public final class MultiplayerHubCodec {
         packer.packInt(room.channelId);
     }
 
-    public static void packTeamVersusRoomState(MessagePacker packer) throws IOException {
+    /** The state of the match as a union: 0 team versus, 3 everyone for themselves. Playlists have none. */
+    public static void packMatchState(MessagePacker packer, Room room) throws IOException {
+        if (room.matchState != null) {
+            MatchmakingCodec.packState(packer, room.matchState);
+            return;
+        }
+        if (room.settings.matchType != 1 && room.settings.matchType != 2) {
+            packer.packNil();
+            return;
+        }
+        boolean teams = room.settings.matchType == 2;
         packer.packArrayHeader(2);
-        packer.packInt(0); // MatchRoomState union tag for TeamVersusRoomState
-        packer.packArrayHeader(1);
-        packer.packMapHeader(2);
-        packer.packInt(0);
-        packer.packString("Red");
-        packer.packInt(1);
-        packer.packString("Blue");
+        packer.packInt(teams ? 0 : 3);
+        packer.packArrayHeader(3);
+        if (teams) { // 0: Teams
+            packer.packArrayHeader(2);
+            for (int id = 0; id < 2; id++) {
+                packer.packArrayHeader(2);
+                packer.packInt(id);
+                packer.packString(id == 0 ? "Team Red" : "Team Blue");
+            }
+        } else {
+            packer.packNil();
+        }
+        packer.packBoolean(room.locked); // 1: Locked
+        Integer[] slots = room.slots; // 2: Slots
+        if (slots == null) {
+            packer.packNil();
+            return;
+        }
+        packer.packArrayHeader(slots.length);
+        for (Integer user : slots) {
+            if (user == null) packer.packNil();
+            else packer.packInt(user);
+        }
     }
 
     public static void packTeamVersusUserState(MessagePacker packer, int team) throws IOException {
@@ -210,7 +232,13 @@ public final class MultiplayerHubCodec {
 
         packer.packBoolean(item.expired); // 7: Expired
         packer.packInt(item.playlistOrder); // 8: PlaylistOrder
-        packer.packNil(); // 9: PlayedAt
+        if (item.playedAt == null) { // 9: PlayedAt, the time and its distance to UTC in minutes
+            packer.packNil();
+        } else {
+            packer.packArrayHeader(2);
+            packer.packTimestamp(Instant.ofEpochMilli(item.playedAt));
+            packer.packInt(0);
+        }
         packer.packDouble(item.starRating); // 10: StarRating
         packer.packBoolean(item.freestyle); // 11: Freestyle
     }
@@ -246,7 +274,7 @@ public final class MultiplayerHubCodec {
         packer.packString(acronym);
         Object rawSettings = mod != null ? mod.get("settings") : null;
         if (rawSettings instanceof Map<?, ?> settings && !settings.isEmpty()) {
-            packer.packMapHeader(settings.size());
+            packer.packArrayHeader(settings.size()); // see GameValues
             for (Map.Entry<?, ?> entry : settings.entrySet()) {
                 packer.packString(String.valueOf(entry.getKey()));
                 Object val = entry.getValue();
@@ -269,7 +297,7 @@ public final class MultiplayerHubCodec {
                 }
             }
         } else {
-            packer.packMapHeader(0);
+            packer.packArrayHeader(0);
         }
     }
 
@@ -319,26 +347,21 @@ public final class MultiplayerHubCodec {
         return item;
     }
 
+    /** @param v read with {@link GameValues#read} */
     public static List<Map<String, Object>> parseMods(Value v) {
         List<Map<String, Object>> list = new ArrayList<>();
         if (v == null || !v.isArrayValue()) return list;
-        ArrayValue arr = v.asArrayValue();
-        for (Value mv : arr) {
-            if (mv.isArrayValue()) {
-                ArrayValue mArr = mv.asArrayValue();
-                if (mArr.size() > 0 && !mArr.get(0).isNilValue()) {
-                    String acronym = mArr.get(0).asStringValue().asString();
-                    list.add(Map.of("acronym", acronym));
-                }
-            } else if (mv.isMapValue()) {
-                Map<Value, Value> map = mv.asMapValue().map();
-                for (Map.Entry<Value, Value> e : map.entrySet()) {
-                    if (e.getKey().asStringValue().asString().equalsIgnoreCase("acronym") && !e.getValue().isNilValue()) {
-                        list.add(Map.of("acronym", e.getValue().asStringValue().asString()));
-                        break;
-                    }
-                }
+        for (Value mod : v.asArrayValue()) {
+            if (!mod.isArrayValue() || mod.asArrayValue().size() == 0 || !mod.asArrayValue().get(0).isStringValue()) continue;
+            ArrayValue parts = mod.asArrayValue();
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("acronym", parts.get(0).asStringValue().asString());
+            Map<String, Object> settings = new LinkedHashMap<>();
+            if (parts.size() > 1 && parts.get(1).isMapValue()) {
+                parts.get(1).asMapValue().map().forEach((name, value) -> settings.put(name.asStringValue().asString(), GameValues.plain(value)));
             }
+            if (!settings.isEmpty()) out.put("settings", settings);
+            list.add(out);
         }
         return list;
     }

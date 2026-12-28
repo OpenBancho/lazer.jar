@@ -130,9 +130,9 @@ public class RankingsHandler {
         }
     }
 
-    private static Map<String, Object> teamRow(RankingRepository.TeamRankingRecord record, int mode) {
+    private Map<String, Object> teamRow(RankingRepository.TeamRankingRecord record, int mode) {
         Map<String, Object> row = new LinkedHashMap<>();
-        row.put("team", UserResponseBuilder.teamOf(record.team()));
+        row.put("team", UserResponseBuilder.teamOf(record.team(), config));
         row.put("team_id", record.team().id());
         row.put("ruleset_id", mode);
         row.put("performance", record.performance());
@@ -171,7 +171,7 @@ public class RankingsHandler {
         // Without pp a clan is unranked, like a player.
         statistics.put("rank", record.performance() > 0 ? record.position() : null);
 
-        Map<String, Object> resp = UserResponseBuilder.teamOf(record.team());
+        Map<String, Object> resp = UserResponseBuilder.teamOf(record.team(), config);
         resp.put("statistics", statistics);
         resp.put("members", databaseManager.rankings().findTeamMembers(record.team().id(), mode).stream().map(member -> {
             Map<String, Object> row = new LinkedHashMap<>();

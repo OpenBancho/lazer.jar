@@ -66,7 +66,9 @@ public class UserScoresHandler implements Handler {
             } catch (NumberFormatException ignored) {}
         }
 
-        boolean includeFails = Boolean.parseBoolean(ctx.queryParam("include_fails")) || "1".equals(ctx.queryParam("include_fails"));
+        // The plays of the last day are all plays, unless asked otherwise.
+        String failsParam = ctx.queryParam("include_fails");
+        boolean includeFails = failsParam == null ? "recent".equalsIgnoreCase(type) : Boolean.parseBoolean(failsParam) || "1".equals(failsParam);
 
         List<ScoreRecord> scores = databaseManager.scores().findUserScores(user.id, mode, type, includeFails, limit, offset);
         List<Map<String, Object>> result = scores.stream()

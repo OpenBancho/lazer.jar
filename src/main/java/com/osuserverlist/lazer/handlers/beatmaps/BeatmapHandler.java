@@ -6,7 +6,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.osuserverlist.lazer.auth.AuthService;
 import com.osuserverlist.lazer.config.ServerConfig;
 import com.osuserverlist.lazer.database.DatabaseManager;
+import com.osuserverlist.lazer.database.BeatmapRepository;
 import com.osuserverlist.lazer.models.BeatmapRecord;
+import com.osuserverlist.lazer.models.MapDetails;
 import com.osuserverlist.lazer.models.User;
 import io.javalin.http.Context;
 import org.jetbrains.annotations.NotNull;
@@ -20,6 +22,8 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.format.DateTimeFormatter;
 import java.util.*;
 
 public class BeatmapHandler {
@@ -27,6 +31,14 @@ public class BeatmapHandler {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private final DatabaseManager databaseManager;
+    /** The numbers osu! has for them. */
+    private static final Map<Integer, String> GENRES = Map.ofEntries(Map.entry(2, "Video Game"), Map.entry(3, "Anime"), Map.entry(4, "Rock"),
+            Map.entry(5, "Pop"), Map.entry(6, "Other"), Map.entry(7, "Novelty"), Map.entry(9, "Hip Hop"), Map.entry(10, "Electronic"),
+            Map.entry(11, "Metal"), Map.entry(12, "Classical"), Map.entry(13, "Folk"), Map.entry(14, "Jazz"));
+    private static final Map<Integer, String> LANGUAGES = Map.ofEntries(Map.entry(2, "English"), Map.entry(3, "Japanese"), Map.entry(4, "Chinese"),
+            Map.entry(5, "Instrumental"), Map.entry(6, "Korean"), Map.entry(7, "French"), Map.entry(8, "German"), Map.entry(9, "Swedish"),
+            Map.entry(10, "Spanish"), Map.entry(11, "Italian"), Map.entry(12, "Russian"), Map.entry(13, "Polish"), Map.entry(14, "Other"));
+
     private final ServerConfig config;
     private final HttpClient httpClient;
     private volatile AuthService authService;
@@ -57,131 +69,14 @@ public class BeatmapHandler {
     }
 
     public void handleSearchBeatmapsets(@NotNull Context ctx) {
-        Map<String, List<String>> queryParams = ctx.queryParamMap();
-        List<String> mirrorParams = new ArrayList<>();
-
-        for (Map.Entry<String, List<String>> entry : queryParams.entrySet()) {
-            String key = entry.getKey();
-            List<String> values = entry.getValue();
-            if (values == null || values.isEmpty()) continue;
-            String val = values.get(0);
-
-            if ("s".equalsIgnoreCase(key)) {
-                // Convert lazer category name to catboy status IDs
-                switch (val.toLowerCase(Locale.ROOT)) {
-                    case "leaderboard" -> mirrorParams.add("status=1,2,3,4");
-                    case "ranked" -> mirrorParams.add("status=1,2");
-                    case "qualified" -> mirrorParams.add("status=3");
-                    case "loved" -> mirrorParams.add("status=4");
-                    case "pending" -> mirrorParams.add("status=0");
-                    case "wip" -> mirrorParams.add("status=-1");
-                    case "graveyard" -> mirrorParams.add("status=-2");
-                    case "any" -> {} // no status filter
-                    default -> mirrorParams.add("status=" + URLEncoder.encode(val, StandardCharsets.UTF_8));
-                }
-            } else if ("cursor_string".equalsIgnoreCase(key)) {
-                mirrorParams.add("offset=" + URLEncoder.encode(val, StandardCharsets.UTF_8));
-            } else {
-                for (String v : values) {
-                    mirrorParams.add(URLEncoder.encode(key, StandardCharsets.UTF_8) + "=" + URLEncoder.encode(v, StandardCharsets.UTF_8));
-                }
-            }
-        }
-
-        String mirrorQueryString = String.join("&", mirrorParams);
-        String mirrorUrl = config.beatmapSearch() + (!mirrorQueryString.isBlank() ? "?" + mirrorQueryString : "");
-
-        try {
-            HttpRequest req = HttpRequest.newBuilder()
-                    .uri(URI.create(mirrorUrl))
-                    .timeout(Duration.ofSeconds(6))
-                    .header("User-Agent", "lazer.jar/" + config.serverVersion)
-                    .GET()
-                    .build();
-
-            HttpResponse<String> response = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
-
-            if (response.statusCode() == 200 && response.body() != null && !response.body().isBlank()) {
-                com.fasterxml.jackson.databind.JsonNode rootNode = JSON.readTree(response.body());
-                List<Object> submitted = submittedSets(ctx);
-                if (rootNode.isArray()) {
-                    rootNode.forEach(submitted::add);
-                    Map<String, Object> wrapped = new LinkedHashMap<>();
-                    wrapped.put("beatmapsets", submitted);
-                    wrapped.put("total", rootNode.size() >= 50 ? 1000 : rootNode.size());
-                    wrapped.put("cursor", null);
-                    wrapped.put("cursor_string", null);
-                    ctx.status(200).json(wrapped);
-                    return;
-                } else if (rootNode.isObject()) {
-                    if (!submitted.isEmpty()) {
-                        rootNode.path("beatmapsets").forEach(submitted::add);
-                        ((com.fasterxml.jackson.databind.node.ObjectNode) rootNode).set("beatmapsets", JSON.valueToTree(submitted));
-                    }
-                    ctx.status(200);
-                    ctx.contentType("application/json");
-                    ctx.result(JSON.writeValueAsString(rootNode));
-                    return;
-                }
-            }
-        } catch (Exception e) {
-            logger.warn("Beatmap mirror search failed ({}): {}. Falling back to local database.", mirrorUrl, e.getMessage());
-        }
-
-        // Fallback: search local database maps
-        String q = ctx.queryParam("q");
-        String mParam = ctx.queryParam("m");
-        int mode = -1;
-        if (mParam != null && !mParam.isBlank()) {
-            try {
-                mode = Integer.parseInt(mParam.trim());
-            } catch (NumberFormatException ignored) {}
-        }
-
-        int limit = 50;
-        int offset = 0;
-        String cursorStr = ctx.queryParam("cursor_string");
-        if (cursorStr != null && !cursorStr.isBlank()) {
-            try {
-                offset = Integer.parseInt(cursorStr.trim());
-            } catch (NumberFormatException ignored) {}
-        }
-
-        List<Integer> setIds = databaseManager.beatmaps().findBeatmapsetIdsLocal(q, mode, Integer.MIN_VALUE, limit, offset);
-        int total = databaseManager.beatmaps().countBeatmapsetsLocal(q, mode, Integer.MIN_VALUE);
-
-        List<Map<String, Object>> beatmapsets = new ArrayList<>();
-        for (int setId : setIds) {
-            List<BeatmapRecord> maps = databaseManager.beatmaps().findBeatmapsBySetId(setId);
-            if (!maps.isEmpty()) {
-                beatmapsets.add(formatBeatmapset(setId, maps));
-            }
-        }
-
-        Map<String, Object> fallbackResp = new LinkedHashMap<>();
-        fallbackResp.put("beatmapsets", beatmapsets);
-        fallbackResp.put("total", total);
-        fallbackResp.put("cursor", null);
-        fallbackResp.put("cursor_string", (offset + limit < total) ? String.valueOf(offset + limit) : null);
-
-        ctx.status(200).json(fallbackResp);
-    }
-
-    /** What players submitted here, shown before the sets of the mirror, which does not have them. Only on the first page. */
-    private List<Object> submittedSets(Context ctx) {
-        List<Object> sets = new ArrayList<>();
-        String cursor = ctx.queryParam("cursor_string");
-        if (cursor != null && !cursor.isBlank()) return sets;
-        String category = ctx.queryParam("s");
-        int creator = "mine".equals(category) ? viewerId(ctx) : 0;
-        if ("mine".equals(category) && creator == 0) return sets;
-        String mode = ctx.queryParam("m");
-        int ruleset = mode != null && mode.matches("[0-3]") ? Integer.parseInt(mode) : -1;
-        for (int id : databaseManager.beatmaps().findSubmittedSetIds(ctx.queryParam("q"), ruleset, statusesOf(category), creator)) {
-            List<BeatmapRecord> maps = databaseManager.beatmaps().findBeatmapsBySetId(id);
-            if (!maps.isEmpty()) sets.add(formatBeatmapset(id, maps));
-        }
-        return sets;
+        MapSearch.Page page = new MapSearch(this, databaseManager.beatmaps(), config, httpClient)
+                .find(MapSearch.Request.of(ctx::queryParam, viewerId(ctx)));
+        Map<String, Object> answer = new LinkedHashMap<>();
+        answer.put("beatmapsets", page.sets());
+        answer.put("total", page.total());
+        answer.put("cursor", page.next() == null ? null : Map.of("offset", page.next()));
+        answer.put("cursor_string", page.next() == null ? null : String.valueOf(page.next()));
+        ctx.status(200).json(answer);
     }
 
     /** The beatmap statuses behind a category of the game's beatmap listing. */
@@ -299,13 +194,14 @@ public class BeatmapHandler {
 
         String response = String.format(
                 Locale.US,
-                "%d.osz|%s|%s|%s|%d|%.1f|2026-01-01 00:00:00|%d|0|0|0|0|0",
+                "%d.osz|%s|%s|%s|%d|%.1f|%s|%d|0|0|0|0|0",
                 bm.setId,
                 bm.artist.replace("|", "I"),
                 bm.title.replace("|", "I"),
                 bm.creator.replace("|", "I"),
                 bm.status,
                 bm.diff,
+                iso(bm.lastUpdate).replace('T', ' ').replace("Z", ""),
                 bm.setId
         );
 
@@ -333,6 +229,8 @@ public class BeatmapHandler {
             return;
         }
 
+        databaseManager.beatmaps().completeSet(beatmapsetId);
+        maps = databaseManager.beatmaps().findBeatmapsBySetId(beatmapsetId);
         Map<String, Object> resp = formatBeatmapset(beatmapsetId, maps, viewerId(ctx));
         ctx.status(200).json(resp);
     }
@@ -344,6 +242,7 @@ public class BeatmapHandler {
                 int beatmapId = Integer.parseInt(beatmapIdStr.trim());
                 BeatmapRecord bm = databaseManager.beatmaps().findBeatmapById(beatmapId);
                 if (bm != null && bm.setId > 0) {
+                    databaseManager.beatmaps().completeSet(bm.setId);
                     List<BeatmapRecord> maps = databaseManager.beatmaps().findBeatmapsBySetId(bm.setId);
                     ctx.status(200).json(formatBeatmapset(bm.setId, maps, viewerId(ctx)));
                     return;
@@ -355,8 +254,9 @@ public class BeatmapHandler {
         if (checksum != null && !checksum.isBlank()) {
             BeatmapRecord bm = databaseManager.beatmaps().findBeatmapByMd5(checksum.trim());
             if (bm != null && bm.setId > 0) {
+                databaseManager.beatmaps().completeSet(bm.setId);
                 List<BeatmapRecord> maps = databaseManager.beatmaps().findBeatmapsBySetId(bm.setId);
-                ctx.status(200).json(formatBeatmapset(bm.setId, maps));
+                ctx.status(200).json(formatBeatmapset(bm.setId, maps, viewerId(ctx)));
                 return;
             }
         }
@@ -376,6 +276,7 @@ public class BeatmapHandler {
             }
         }
 
+        int viewer = viewerId(ctx);
         List<Map<String, Object>> beatmapsList = new ArrayList<>();
         if (!ids.isEmpty()) {
             for (String s : ids) {
@@ -383,7 +284,7 @@ public class BeatmapHandler {
                     int bId = Integer.parseInt(s.trim());
                     BeatmapRecord bm = databaseManager.beatmaps().findBeatmapById(bId);
                     if (bm != null) {
-                        beatmapsList.add(formatSingleBeatmap(bm));
+                        beatmapsList.add(formatSingleBeatmap(bm, viewer));
                     }
                 } catch (NumberFormatException ignored) {}
             }
@@ -393,7 +294,7 @@ public class BeatmapHandler {
         if (checksum != null && !checksum.isBlank()) {
             BeatmapRecord bm = databaseManager.beatmaps().findBeatmapByMd5(checksum.trim());
             if (bm != null) {
-                beatmapsList.add(formatSingleBeatmap(bm));
+                beatmapsList.add(formatSingleBeatmap(bm, viewer));
             }
         }
 
@@ -419,6 +320,7 @@ public class BeatmapHandler {
             return;
         }
 
+        databaseManager.beatmaps().completeSet(bm.setId);
         ctx.status(200).json(formatSingleBeatmap(bm, viewerId(ctx)));
     }
 
@@ -430,7 +332,8 @@ public class BeatmapHandler {
                 int beatmapId = Integer.parseInt(idStr.trim());
                 BeatmapRecord bm = databaseManager.beatmaps().findBeatmapById(beatmapId);
                 if (bm != null) {
-                    ctx.status(200).json(formatSingleBeatmap(bm, viewer));
+                    databaseManager.beatmaps().completeSet(bm.setId);
+                ctx.status(200).json(formatSingleBeatmap(bm, viewer));
                     return;
                 }
             } catch (NumberFormatException ignored) {}
@@ -440,6 +343,7 @@ public class BeatmapHandler {
         if (checksum != null && !checksum.isBlank()) {
             BeatmapRecord bm = databaseManager.beatmaps().findBeatmapByMd5(checksum.trim());
             if (bm != null) {
+                databaseManager.beatmaps().completeSet(bm.setId);
                 ctx.status(200).json(formatSingleBeatmap(bm, viewer));
                 return;
             }
@@ -449,6 +353,7 @@ public class BeatmapHandler {
         if (filename != null && !filename.isBlank()) {
             BeatmapRecord bm = databaseManager.beatmaps().findBeatmapByFilename(filename.trim());
             if (bm != null) {
+                databaseManager.beatmaps().completeSet(bm.setId);
                 ctx.status(200).json(formatSingleBeatmap(bm, viewer));
                 return;
             }
@@ -482,41 +387,52 @@ public class BeatmapHandler {
     }
 
     public Map<String, Object> formatBeatmapset(int setId, List<BeatmapRecord> maps, int viewerUserId) {
+        BeatmapRepository repository = databaseManager.beatmaps();
         BeatmapRecord main = maps.get(0);
+        MapDetails details = repository.detailsOf(main);
+        // Its mapper and dates are only known here.
+        Map<String, Object> submission = repository.submission(setId);
+        long updated = submission.isEmpty() ? main.lastUpdate : (long) submission.get("last_update");
+        String lastUpdated = Objects.requireNonNullElse(details.date("last_update"), iso(updated));
         int playCount = 0;
         for (BeatmapRecord bm : maps) playCount += Math.max(bm.plays, 0);
-        int favCount = databaseManager.beatmaps().countFavourites(setId);
-        boolean hasFav = viewerUserId > 0 && databaseManager.beatmaps().hasFavourited(viewerUserId, setId);
 
         Map<String, Object> set = new LinkedHashMap<>();
         set.put("id", setId);
         set.put("artist", main.artist);
-        set.put("artist_unicode", main.artist);
+        set.put("artist_unicode", details.text("artist_unicode", main.artist));
         set.put("title", main.title);
-        set.put("title_unicode", main.title);
+        set.put("title_unicode", details.text("title_unicode", main.title));
         set.put("creator", main.creator);
-        set.put("source", "");
+        set.put("user_id", submission.getOrDefault("creator_id", details.number("creator_id", 0)));
+        set.put("source", details.text("source"));
+        set.put("tags", details.text("tags"));
+        // 1 is what osu! calls unspecified.
+        int genre = details.number("genre_id", 1), language = details.number("language_id", 1);
+        set.put("genre_id", genre);
+        set.put("genre", Map.of("id", genre, "name", GENRES.getOrDefault(genre, "Unspecified")));
+        set.put("language_id", language);
+        set.put("language", Map.of("id", language, "name", LANGUAGES.getOrDefault(language, "Unspecified")));
         set.put("status", statusToString(main.status));
         set.put("bpm", (double) main.bpm);
         set.put("nsfw", false);
         set.put("spotlight", false);
-        set.put("video", false);
-        set.put("storyboard", false);
-        set.put("has_favourited", hasFav);
+        set.put("video", details.flag("video"));
+        set.put("storyboard", details.flag("storyboard"));
+        set.put("has_favourited", viewerUserId > 0 && repository.hasFavourited(viewerUserId, setId));
         set.put("play_count", playCount);
-        set.put("favourite_count", favCount);
-        set.put("submitted_date", "2026-01-01T00:00:00Z");
-        set.put("ranked_date", "2026-01-01T00:00:00Z");
-        set.put("last_updated", "2026-01-01T00:00:00Z");
+        set.put("favourite_count", repository.countFavourites(setId));
+        set.put("submitted_date", submission.isEmpty() ? Objects.requireNonNullElse(details.date("submit_date"), lastUpdated)
+                : iso((long) submission.get("submission_date")));
+        set.put("ranked_date", main.status <= 0 ? null : submission.isEmpty() ? details.date("approved_date") : lastUpdated);
+        set.put("last_updated", lastUpdated);
         set.put("preview_url", "https://b.ppy.sh/preview/" + setId + ".mp3");
 
         set.put("covers", coversOf(setId));
 
         List<Map<String, Object>> beatmapsList = new ArrayList<>();
-        for (BeatmapRecord bm : maps) {
-            Map<String, Object> b = formatSingleBeatmapNoSet(bm);
-            beatmapsList.add(b);
-        }
+        for (BeatmapRecord bm : maps) beatmapsList.add(formatSingleBeatmapNoSet(bm));
+        addOwn(beatmapsList, viewerUserId, setId);
         set.put("beatmaps", beatmapsList);
 
         return set;
@@ -532,11 +448,30 @@ public class BeatmapHandler {
         if (setMaps.isEmpty()) {
             setMaps = List.of(bm);
         }
+        addOwn(List.of(b), viewerUserId, bm.setId);
         b.put("beatmapset", formatBeatmapset(bm.setId, setMaps, viewerUserId));
         return b;
     }
 
+    /** How often the player who asks played these maps, and which tags they gave them. */
+    private void addOwn(List<Map<String, Object>> beatmaps, int viewerUserId, int setId) {
+        if (viewerUserId <= 0) return;
+        Map<Integer, Integer> plays = databaseManager.beatmaps().playCounts(viewerUserId, setId);
+        Map<Integer, List<Integer>> tags = databaseManager.beatmaps().tagVotes(viewerUserId, setId);
+        for (Map<String, Object> beatmap : beatmaps) {
+            int id = (int) beatmap.get("id");
+            beatmap.put("current_user_playcount", plays.getOrDefault(id, 0));
+            beatmap.put("current_user_tag_ids", tags.getOrDefault(id, List.of()));
+        }
+    }
+
+    /** A moment in seconds since 1970 the way the game reads it. */
+    private static String iso(long seconds) {
+        return DateTimeFormatter.ISO_INSTANT.format(Instant.ofEpochSecond(seconds));
+    }
+
     public Map<String, Object> formatSingleBeatmapNoSet(BeatmapRecord bm) {
+        MapDetails details = databaseManager.beatmaps().detailsOf(bm);
         Map<String, Object> b = new LinkedHashMap<>();
         b.put("id", bm.id);
         b.put("beatmapset_id", bm.setId);
@@ -551,7 +486,12 @@ public class BeatmapHandler {
         b.put("accuracy", (double) bm.od);
         b.put("drain", (double) bm.hp);
         b.put("total_length", bm.totalLength);
-        b.put("hit_length", bm.totalLength);
+        b.put("hit_length", details.number("hit_length", bm.totalLength));
+        b.put("count_circles", details.number("count_normal", 0));
+        b.put("count_sliders", details.number("count_slider", 0));
+        b.put("count_spinners", details.number("count_spinner", 0));
+        b.put("user_id", details.number("creator_id", 0));
+        b.put("last_updated", Objects.requireNonNullElse(details.date("last_update"), iso(bm.lastUpdate)));
         b.put("max_combo", bm.maxCombo);
         b.put("checksum", bm.md5);
         b.put("convert", false);
@@ -623,6 +563,12 @@ public class BeatmapHandler {
 
         Map<String, Object> attrs = com.osuserverlist.lazer.calculators.PerformanceCalculator.difficultyAttributes(
                 beatmapId, rulesetId, UserResponseBuilder.modsToInt(mods), mods);
+        boolean plain = mods.isEmpty() && rulesetId == beatmap.mode % 4 && beatmap.diff > 0;
+        // Without mods it is the number the lists show, which comes from osu!. Ours may be a version ahead of it.
+        if (attrs != null && plain) {
+            attrs = new LinkedHashMap<>(attrs);
+            attrs.put("star_rating", (double) beatmap.diff);
+        }
         if (attrs == null) {
             // Map file unavailable: fall back to the stored star rating so the client still gets an answer
             attrs = new LinkedHashMap<>();

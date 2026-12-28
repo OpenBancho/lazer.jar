@@ -8,6 +8,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import redis.clients.jedis.JedisPool;
 
+import java.util.List;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.ResultSet;
@@ -91,12 +92,19 @@ public class DatabaseManager {
             logger.info("Connected to MySQL database [{}] at {}:{}", config.dbName, config.dbHost, config.dbPort);
             ensureLazerScoreColumn();
             ensureLazerModsColumn();
+            ensureScoreDetails();
             ensureScorePinsTable();
             ensureNotificationsTable();
             ensureUserAchievementsTimestamp();
-            ensureUserColumn("pm_friends_only", "TINYINT(1) NOT NULL DEFAULT 0");
-            ensureUserColumn("email_verified", "TINYINT(1) NOT NULL DEFAULT 1");
+            ensureColumn("users", "pm_friends_only", "TINYINT(1) NOT NULL DEFAULT 0");
+            ensureColumn("users", "email_verified", "TINYINT(1) NOT NULL DEFAULT 1");
+            for (String column : List.of("location", "interests", "occupation", "twitter", "discord", "website")) {
+                ensureColumn("users", column, "VARCHAR(100) NOT NULL DEFAULT ''");
+            }
+            ensureColumn("clans", "flag", "VARCHAR(64) NULL");
+            ensureReplayViews();
             matchmaking.ensureTable();
+            beatmaps.ensureDetailsTable();
         } catch (Exception e) {
             logger.error("Failed to connect to MySQL database: {}", e.getMessage());
             throw new IllegalStateException("Failed to initialize MySQL database", e);
@@ -148,6 +156,32 @@ public class DatabaseManager {
         }
     }
 
+    /** Room for everything the game tells about a play, and for the whole accuracy. bancho.jar does the same, whichever starts first. */
+    private void ensureScoreDetails() throws SQLException {
+        try (Connection conn = getConnection(); Statement stmt = conn.createStatement()) {
+            DatabaseMetaData meta = conn.getMetaData();
+            try (ResultSet rs = meta.getColumns(conn.getCatalog(), null, "scores", "lazer_data")) {
+                if (!rs.next()) stmt.executeUpdate("ALTER TABLE scores ADD COLUMN lazer_data TEXT NULL");
+            }
+            try (ResultSet rs = meta.getColumns(conn.getCatalog(), null, "scores", "acc")) {
+                if (!rs.next() || !"FLOAT".equalsIgnoreCase(rs.getString("TYPE_NAME")) || rs.getInt("DECIMAL_DIGITS") != 3) return;
+            }
+            stmt.executeUpdate("ALTER TABLE scores MODIFY COLUMN acc DOUBLE NOT NULL");
+            stmt.executeUpdate("ALTER TABLE stats MODIFY COLUMN acc DOUBLE NOT NULL DEFAULT 0");
+            // It was cut to three digits. For the plays of stable the hits tell the rest.
+            stmt.executeUpdate(EXACT_ACCURACY);
+            logger.info("The accuracy of scores is now stored in full");
+        }
+    }
+
+    /** Also in DatabaseManager of bancho.jar. */
+    static final String EXACT_ACCURACY = "UPDATE scores SET acc = CASE mode % 4 "
+            + "WHEN 1 THEN (n300 + 0.5 * n100) / (n300 + n100 + nmiss) "
+            + "WHEN 2 THEN (n300 + n100 + n50) / (n300 + n100 + n50 + nkatu + nmiss) "
+            + "WHEN 3 THEN (300 * (n300 + ngeki) + 200 * nkatu + 100 * n100 + 50 * n50) / (300 * (n300 + ngeki + nkatu + n100 + n50 + nmiss)) "
+            + "ELSE (300 * n300 + 100 * n100 + 50 * n50) / (300 * (n300 + n100 + n50 + nmiss)) END "
+            + "WHERE lazer_score = 0 AND n300 + n100 + nmiss > 0";
+
     private void ensureScorePinsTable() {
         String sql = "CREATE TABLE IF NOT EXISTS score_pins (" +
                 "score_id BIGINT NOT NULL PRIMARY KEY, " +
@@ -179,14 +213,27 @@ public class DatabaseManager {
         }
     }
 
-    /** Every account is read with these columns, so without them the server must not start. */
-    private void ensureUserColumn(String column, String definition) throws SQLException {
+    /** How often the replays of a player were watched, by month. bancho.jar counts here too. */
+    private void ensureReplayViews() throws SQLException {
+        try (Connection conn = getConnection(); Statement stmt = conn.createStatement()) {
+            stmt.executeUpdate("CREATE TABLE IF NOT EXISTS replay_views (user_id INT NOT NULL, month DATE NOT NULL, count INT NOT NULL DEFAULT 0, "
+                    + "PRIMARY KEY (user_id, month)) DEFAULT CHARSET=utf8mb4");
+        }
+    }
+
+    /** Accounts and clans are read with these columns, so without them the server must not start. */
+    void ensureColumn(String table, String column, String definition) throws SQLException {
         try (Connection conn = getConnection();
              Statement stmt = conn.createStatement();
-             ResultSet rs = conn.getMetaData().getColumns(conn.getCatalog(), null, "users", column)) {
+             ResultSet rs = conn.getMetaData().getColumns(conn.getCatalog(), null, table, column)) {
             if (!rs.next()) {
-                stmt.executeUpdate("ALTER TABLE users ADD COLUMN " + column + " " + definition);
-                logger.info("Added the column '{}' to the users table", column);
+                try {
+                    stmt.executeUpdate("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition);
+                    logger.info("Added the column '{}' to the table {}", column, table);
+                } catch (SQLException e) {
+                    // bancho.jar adds the same ones and may have been faster: 1060 is "duplicate column name".
+                    if (e.getErrorCode() != 1060) throw e;
+                }
             }
         }
     }

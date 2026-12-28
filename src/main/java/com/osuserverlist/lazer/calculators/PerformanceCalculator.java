@@ -169,6 +169,19 @@ public class PerformanceCalculator {
         }
     }
 
+    /** The file of a map if it is on this computer, otherwise null. */
+    public static byte[] storedMap(long beatmapId) {
+        for (Path folder : List.of(MAPS_DIR, BANCHO_MAPS_DIR)) {
+            Path file = folder.resolve(beatmapId + ".osu");
+            try {
+                if (Files.exists(file)) return Files.readAllBytes(file);
+            } catch (IOException e) {
+                logger.warn("Could not read the file of map {}: {}", beatmapId, e.getMessage());
+            }
+        }
+        return null;
+    }
+
     private static byte[] getOrDownloadMap(long beatmapId) {
         try {
             // 1. Check local data/maps

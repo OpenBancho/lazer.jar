@@ -6,6 +6,7 @@ import com.osuserverlist.lazer.plugin.api.ScoreAttempt;
 import com.osuserverlist.lazer.calculators.ScoreSimulator;
 import com.osuserverlist.lazer.handlers.users.UserResponseBuilder;
 import com.osuserverlist.lazer.models.BeatmapRecord;
+import com.osuserverlist.lazer.models.ScoreDetails;
 import com.osuserverlist.lazer.models.ScoreRecord;
 import com.osuserverlist.lazer.models.User;
 import org.slf4j.Logger;
@@ -22,6 +23,7 @@ import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 public class ScoreRepository {
@@ -29,14 +31,51 @@ public class ScoreRepository {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final long ACHIEVEMENTS_CACHE_TTL_MS = 5L * 60 * 1000;
 
-    private record AchievementDef(int id, String cond) {}
+    /** @param file the name of its picture, which starts with the mode unless it counts in all of them */
+    public record AchievementDef(int id, String cond, String file, String name, String description) {
+        /** What the game reads as UserAchievementUnlock. */
+        public Map<String, Object> details(int userId) {
+            String mode = file.contains("-") ? file.substring(0, file.indexOf('-')) : "";
+            Map<String, Object> details = new java.util.LinkedHashMap<>();
+            details.put("achievement_id", id);
+            details.put("achievement_mode", List.of("osu", "taiko", "fruits", "mania").contains(mode) ? mode : null);
+            details.put("cover_url", "https://assets.ppy.sh/medals/web/" + file + ".png");
+            details.put("slug", file);
+            details.put("title", name);
+            details.put("description", description);
+            details.put("user_id", userId);
+            return details;
+        }
+    }
     private record CachedAchievements(List<AchievementDef> defs, long expiresAt) {}
     private volatile CachedAchievements achievementsCache;
 
-    private static final String SCORE_SELECT = """
-            SELECT s.*,
+    /**
+     * The points of a play as lazer shows them. A play of stable has points on another scale (from thousands to hundreds of millions),
+     * so they are worked out from what is known of it with the formulas of the game. It needs the map as m.
+     */
+    static String shownScore(String s) {
+        String accuracy = "IF(@.acc > 1, @.acc / 100, @.acc)";
+        String full = "GREATEST(COALESCE(m.max_combo, 0), @.max_combo, 1)";
+        String rest = "(" + full + " - @.max_combo)";
+        // The combo counts more the longer it is. What came next to the longest one is taken as shared out evenly between the misses.
+        String combo = "((POW(@.max_combo, 1.5) + POW(" + rest + ", 1.5) / SQRT(GREATEST(@.nmiss, 1))) / POW(" + full + ", 1.5))";
+        String flatCombo = "((@.max_combo + 0.8 * " + rest + ") / " + full + ")";
+        String points = "CASE @.mode % 4 WHEN 1 THEN 250000 * " + flatCombo + " + 750000 * POW(" + accuracy + ", 3.6) "
+                + "WHEN 2 THEN 1000000 * " + flatCombo + " * " + accuracy + " WHEN 3 THEN @.score "
+                + "ELSE 500000 * " + accuracy + " * " + combo + " + 500000 * POW(" + accuracy + ", 5) END";
+        String mods = "IF(@.mode % 4 = 3, 1, 0.96 * IF(@.mods & 1, 0.5, 1) * IF(@.mods & 2, 0.5, 1) * IF(@.mods & 8, 1.06, 1) * IF(@.mods & 16, 1.06, 1) "
+                + "* IF(@.mods & 64, 1.1, 1) * IF(@.mods & 256, 0.3, 1) * IF(@.mods & 1024, 1.12, 1) * IF(@.mods & 4096, 0.9, 1) * IF(@.mods & 8320, 0.1, 1))";
+        String reached = "IF(@.grade = 'F' AND @.mode % 4 != 3, LEAST(1, (@.n300 + @.n100 + @.n50) / " + full + "), 1)";
+        return ("IF(@.lazer_score > 0, @.lazer_score, ROUND((" + points + ") * " + mods + " * " + reached + "))").replace("@", s);
+    }
+
+    private static final String SHOWN_SCORE = shownScore("s");
+
+    private static final String SCORE_SELECT = "SELECT " + SHOWN_SCORE + " AS shown_score, " + """
+            s.*,
                    COALESCE(u.name, '') AS user_name, COALESCE(u.country, 'XX') AS user_country,
-                   cl.id AS clan_id, cl.name AS clan_name, cl.tag AS clan_tag,
+                   cl.id AS clan_id, cl.name AS clan_name, cl.tag AS clan_tag, cl.flag AS clan_flag,
                    COALESCE(m.id, 0) AS map_id, COALESCE(m.set_id, 0) AS set_id,
                    COALESCE(m.status, 0) AS map_status,
                    COALESCE(m.artist, '') AS artist, COALESCE(m.title, '') AS title,
@@ -79,10 +118,10 @@ public class ScoreRepository {
         }
     }
 
-    public int findScoreRank(String mapMd5, int mode, float pp, long classicScore) {
+    public int findScoreRank(String mapMd5, int mode, float pp, long shownScore) {
         if (mapMd5 == null || mapMd5.isBlank()) return 1;
         try (Connection conn = db.getConnection()) {
-            return findScoreRank(conn, mapMd5, mode, pp, classicScore);
+            return findScoreRank(conn, mapMd5, mode, pp, shownScore);
         } catch (SQLException e) {
             logger.debug("Error computing score rank: {}", e.getMessage());
             return 1;
@@ -91,21 +130,21 @@ public class ScoreRepository {
 
     /**
      * Whether the score s2 is above the score s on a leaderboard. They are sorted by pp in the relax modes and by score in the
-     * others, the same way as in stable and on the website. Which play of a player counts is decided by pp everywhere.
+     * others, by the points that the game shows. Which play of a player counts is decided by pp everywhere. Needs the map as m.
      */
-    static final String BETTER_ON_LEADERBOARD = "IF(s.mode >= 4, s2.pp > s.pp OR (s2.pp = s.pp AND s2.id < s.id), "
-            + "s2.score > s.score OR (s2.score = s.score AND s2.id < s.id))";
+    public static final String BETTER_ON_LEADERBOARD = "IF(s.mode >= 4, s2.pp > s.pp OR (s2.pp = s.pp AND s2.id < s.id), "
+            + shownScore("s2") + " > " + SHOWN_SCORE + " OR (" + shownScore("s2") + " = " + SHOWN_SCORE + " AND s2.id < s.id))";
 
     /** The play with the most pp counts, and only without a difference the score decides. */
     static boolean beats(float pp, long score, float otherPp, long otherScore) {
         return pp > otherPp || (pp == otherPp && score > otherScore);
     }
 
-    int findScoreRank(Connection conn, String mapMd5, int mode, float pp, long classicScore) throws SQLException {
+    int findScoreRank(Connection conn, String mapMd5, int mode, float pp, long shownScore) throws SQLException {
         if (mapMd5 == null || mapMd5.isBlank()) return 1;
-        String sql = "SELECT COUNT(*) + 1 FROM scores s JOIN users u ON u.id = s.userid AND (u.priv & 1) = 1 "
+        String sql = "SELECT COUNT(*) + 1 FROM scores s JOIN users u ON u.id = s.userid AND (u.priv & 1) = 1 LEFT JOIN maps m ON m.md5 = s.map_md5 "
                 + "WHERE s.map_md5 = ? AND s.mode = ? AND s.status = 2 AND s.grade != 'F' AND "
-                + (mode >= 4 ? "(s.pp > ? OR (s.pp = ? AND s.score > ?))" : "s.score > ?");
+                + (mode >= 4 ? "(s.pp > ? OR (s.pp = ? AND " + SHOWN_SCORE + " > ?))" : SHOWN_SCORE + " > ?");
         try (PreparedStatement stmt = conn.prepareStatement(sql)) {
             stmt.setString(1, mapMd5);
             stmt.setInt(2, mode);
@@ -114,7 +153,7 @@ public class ScoreRepository {
                 stmt.setFloat(p++, pp);
                 stmt.setFloat(p++, pp);
             }
-            stmt.setLong(p, classicScore);
+            stmt.setLong(p, shownScore);
             try (ResultSet rs = stmt.executeQuery()) {
                 if (rs.next()) return rs.getInt(1);
             }
@@ -177,54 +216,75 @@ public class ScoreRepository {
     public List<ScoreRecord> findBeatmapLeaderboard(int beatmapId, int mode, int limit,
                                                     String type, Integer viewerUserId, String viewerCountry,
                                                     Integer modsFilter, boolean legacyOnly) {
-        BeatmapRecord beatmap = beatmaps.findBeatmapById(beatmapId);
-        if (beatmap == null || beatmap.md5 == null || beatmap.md5.isBlank()) {
-            return Collections.emptyList();
-        }
-        String normalizedType = type == null ? "global" : type.trim().toLowerCase();
-        if ("country".equals(normalizedType) && (viewerCountry == null || viewerCountry.isBlank())) {
-            return Collections.emptyList();
-        }
-        if ("friend".equals(normalizedType) && (viewerUserId == null || viewerUserId <= 0)) {
-            return Collections.emptyList();
-        }
-
-        StringBuilder sql = new StringBuilder(SCORE_SELECT.replace("LEFT JOIN users u", "JOIN users u"))
-                .append(" WHERE s.map_md5 = ? AND s.mode = ? AND s.grade != 'F' AND (u.priv & 1) = 1 ");
-        sql.append(modsFilter != null ? " AND s.status IN (1, 2) AND s.mods = ? " : " AND s.status = 2 ");
-        if (legacyOnly) {
-            sql.append(" AND s.lazer_score = 0 ");
-        }
-        if ("country".equals(normalizedType)) {
-            sql.append(" AND UPPER(u.country) = UPPER(?) ");
-        } else if ("friend".equals(normalizedType)) {
-            sql.append(" AND (s.userid = ? OR s.userid IN (SELECT user2 FROM relationships WHERE user1 = ? AND type = 'friend')) ");
-        }
-        sql.append(mode >= 4 ? " ORDER BY s.pp DESC, s.score DESC, s.id LIMIT ?" : " ORDER BY s.score DESC, s.id LIMIT ?");
-
         List<ScoreRecord> list = new ArrayList<>();
-        try (Connection conn = db.getConnection();
-             PreparedStatement stmt = conn.prepareStatement(sql.toString())) {
-            int p = 1;
-            stmt.setString(p++, beatmap.md5);
-            stmt.setInt(p++, mode);
-            if (modsFilter != null) stmt.setInt(p++, modsFilter);
-            if ("country".equals(normalizedType)) {
-                stmt.setString(p++, viewerCountry.trim());
-            } else if ("friend".equals(normalizedType)) {
-                stmt.setInt(p++, viewerUserId);
-                stmt.setInt(p++, viewerUserId);
+        boolean known = leaderboard(SCORE_SELECT.replace("LEFT JOIN users u", "JOIN users u"),
+                " ORDER BY " + (mode >= 4 ? "s.pp DESC, " : "") + "shown_score DESC, s.id LIMIT " + Math.clamp(limit, 1, 100),
+                beatmapId, mode, type, viewerUserId, viewerCountry, modsFilter, legacyOnly, rs -> list.add(mapScoreRecord(rs)));
+        return known ? list : Collections.emptyList();
+    }
+
+    /** How many players are on a leaderboard, not only on the part of it that is shown. */
+    public int countBeatmapLeaderboard(int beatmapId, int mode, String type, Integer viewerUserId, String viewerCountry,
+                                       Integer modsFilter, boolean legacyOnly) {
+        int[] count = {0};
+        leaderboard("SELECT COUNT(*) FROM scores s JOIN users u ON u.id = s.userid", "", beatmapId, mode, type, viewerUserId,
+                viewerCountry, modsFilter, legacyOnly, rs -> count[0] = rs.getInt(1));
+        return count[0];
+    }
+
+    private interface RowReader {
+        void read(ResultSet rs) throws SQLException;
+    }
+
+    private boolean leaderboard(String select, String end, int beatmapId, int mode, String type, Integer viewerUserId,
+                                String viewerCountry, Integer modsFilter, boolean legacyOnly, RowReader reader) {
+        BeatmapRecord beatmap = beatmaps.findBeatmapById(beatmapId);
+        if (beatmap == null || beatmap.md5 == null || beatmap.md5.isBlank()) return false;
+        String scope = type == null ? "global" : type.trim().toLowerCase();
+        if ("country".equals(scope) && (viewerCountry == null || viewerCountry.isBlank())) return false;
+        boolean ofViewer = "friend".equals(scope) || "team".equals(scope);
+        if (ofViewer && (viewerUserId == null || viewerUserId <= 0)) return false;
+
+        List<Object> values = new ArrayList<>(List.of(beatmap.md5, mode));
+        StringBuilder sql = new StringBuilder(select)
+                .append(" WHERE s.map_md5 = ? AND s.mode = ? AND s.grade != 'F' AND (u.priv & 1) = 1 ");
+        if (modsFilter != null) {
+            // The best play with these mods, which need not be the best one of the player.
+            sql.append(" AND s.status IN (1, 2) AND s.mods = ? AND NOT EXISTS (SELECT 1 FROM scores o WHERE o.userid = s.userid"
+                    + " AND o.map_md5 = s.map_md5 AND o.mode = s.mode AND o.mods = s.mods AND o.status IN (1, 2) AND o.grade != 'F'"
+                    + (legacyOnly ? " AND o.lazer_score = 0" : "")
+                    + " AND (o.pp > s.pp OR (o.pp = s.pp AND (o.score > s.score OR (o.score = s.score AND o.id < s.id))))) ");
+            values.add(modsFilter);
+        } else {
+            sql.append(" AND s.status = 2 ");
+        }
+        if (legacyOnly) sql.append(" AND s.lazer_score = 0 ");
+        switch (scope) {
+            case "country" -> {
+                sql.append(" AND UPPER(u.country) = UPPER(?) ");
+                values.add(viewerCountry.trim());
             }
-            stmt.setInt(p, Math.min(Math.max(limit, 1), 100));
+            case "friend" -> {
+                sql.append(" AND (s.userid = ? OR s.userid IN (SELECT user2 FROM relationships WHERE user1 = ? AND type = 'friend')) ");
+                values.add(viewerUserId);
+                values.add(viewerUserId);
+            }
+            case "team" -> {
+                sql.append(" AND u.clan_id > 0 AND u.clan_id = (SELECT clan_id FROM users WHERE id = ?) ");
+                values.add(viewerUserId);
+            }
+            default -> { }
+        }
+        try (Connection conn = db.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(sql.append(end).toString())) {
+            for (int i = 0; i < values.size(); i++) stmt.setObject(i + 1, values.get(i));
             try (ResultSet rs = stmt.executeQuery()) {
-                while (rs.next()) {
-                    list.add(mapScoreRecord(rs));
-                }
+                while (rs.next()) reader.read(rs);
             }
         } catch (SQLException e) {
-            logger.error("Error finding beatmap leaderboard for {}: {}", beatmapId, e.getMessage());
+            logger.error("Error reading the leaderboard of beatmap {}: {}", beatmapId, e.getMessage());
         }
-        return list;
+        return true;
     }
 
     public ScoreRecord findUserBeatmapScore(int beatmapId, int userId, int mode) {
@@ -341,7 +401,7 @@ public class ScoreRepository {
         pp = sim.pp;
 
         return submitValidatedScore(userId, beatmap, effectiveMode, totalScore, accuracy, maxCombo, pp, rank,
-                passed, modsBitmask, n300, n100, n50, nmiss, ngeki, nkatu, objectCount, timeElapsed, beatmapHash, apiMods);
+                passed, modsBitmask, n300, n100, n50, nmiss, ngeki, nkatu, objectCount, timeElapsed, beatmapHash, apiMods, null);
     }
 
     /** Persists a score that has already passed plugin validation and server-side simulation. */
@@ -360,7 +420,8 @@ public class ScoreRepository {
             int objectCount,
             int timeElapsed,
             String beatmapHash,
-            List<?> apiMods
+            List<?> apiMods,
+            ScoreDetails details
     ) {
         int baseRuleset = effectiveMode % 4;
         String mapMd5 = (beatmap != null && beatmap.md5 != null && !beatmap.md5.isBlank())
@@ -418,11 +479,11 @@ public class ScoreRepository {
                         INSERT INTO scores (
                             userid, map_md5, score, lazer_score, pp, acc, max_combo, mods, lazer_mods,
                             n300, n100, n50, nmiss, ngeki, nkatu, grade, status, mode,
-                            play_time, time_elapsed, client_flags, perfect, online_checksum
+                            play_time, time_elapsed, client_flags, perfect, online_checksum, lazer_data
                         ) VALUES (
                             ?, ?, ?, ?, ?, ?, ?, ?, ?,
                             ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                            NOW(), ?, 0, ?, ?
+                            NOW(), ?, 0, ?, ?, ?
                         )
                         """;
                 String checksum = UUID.randomUUID().toString().replace("-", "");
@@ -450,6 +511,7 @@ public class ScoreRepository {
                     stmt.setInt(19, timeElapsed);
                     stmt.setBoolean(20, isPerfect);
                     stmt.setString(21, checksum);
+                    stmt.setString(22, details == null ? null : details.toJson());
                     stmt.executeUpdate();
 
                     try (ResultSet rs = stmt.getGeneratedKeys()) {
@@ -591,7 +653,7 @@ public class ScoreRepository {
 
                 int position = 1;
                 if (passed && !mapMd5.isBlank()) {
-                    position = findScoreRank(conn, mapMd5, effectiveMode, pp, Math.min(classicScore, Integer.MAX_VALUE));
+                    position = findScoreRank(conn, mapMd5, effectiveMode, pp, totalScore);
                 }
 
                 conn.commit();
@@ -619,6 +681,8 @@ public class ScoreRepository {
                 sc.mode = effectiveMode;
                 sc.playTimeEpochSec = System.currentTimeMillis() / 1000;
                 sc.timeElapsed = timeElapsed;
+                sc.details = details;
+                sc.shownScore = totalScore;
                 sc.perfect = isPerfect;
 
                 if (beatmap != null) {
@@ -670,6 +734,13 @@ public class ScoreRepository {
         return result;
     }
 
+    /** Told about each new medal of a player. */
+    private volatile java.util.function.BiConsumer<Integer, AchievementDef> medalListener = (userId, medal) -> { };
+
+    public void setMedalListener(java.util.function.BiConsumer<Integer, AchievementDef> listener) {
+        this.medalListener = listener;
+    }
+
     private void awardAchievements(int userId, ScoreRecord score, double starRating, int modeVn) {
         if (userId <= 0 || score == null) return;
         try (Connection conn = db.getConnection()) {
@@ -700,6 +771,9 @@ public class ScoreRepository {
                     ins.executeBatch();
                 }
                 logger.info("Awarded {} achievement(s) to user {}: {}", newlyEarned.size(), userId, newlyEarned);
+                for (AchievementDef def : defs) {
+                    if (newlyEarned.contains(def.id())) medalListener.accept(userId, def);
+                }
             }
         } catch (Exception e) {
             logger.warn("Achievement evaluation failed for user {}: {}", userId, e.getMessage());
@@ -714,9 +788,9 @@ public class ScoreRepository {
         }
         List<AchievementDef> list = new ArrayList<>();
         try (Statement stmt = conn.createStatement();
-             ResultSet rs = stmt.executeQuery("SELECT id, cond FROM achievements")) {
+             ResultSet rs = stmt.executeQuery("SELECT id, cond, file, name, `desc` FROM achievements")) {
             while (rs.next()) {
-                list.add(new AchievementDef(rs.getInt("id"), rs.getString("cond")));
+                list.add(new AchievementDef(rs.getInt("id"), rs.getString("cond"), rs.getString("file"), rs.getString("name"), rs.getString("desc")));
             }
         }
         this.achievementsCache = new CachedAchievements(list, now + ACHIEVEMENTS_CACHE_TTL_MS);
@@ -844,6 +918,11 @@ public class ScoreRepository {
             stmt.setInt(1, ownerUserId);
             stmt.setInt(2, mode);
             stmt.executeUpdate();
+            try (PreparedStatement month = conn.prepareStatement("INSERT INTO replay_views (user_id, month, count) VALUES (?, DATE_FORMAT(UTC_DATE(), '%Y-%m-01'), 1) "
+                    + "ON DUPLICATE KEY UPDATE count = count + 1")) {
+                month.setInt(1, ownerUserId);
+                month.executeUpdate();
+            }
         } catch (SQLException e) {
             logger.warn("Could not increment replay views for user {}: {}", ownerUserId, e.getMessage());
         }
@@ -927,6 +1006,8 @@ public class ScoreRepository {
         } catch (SQLException e) {
             sc.lazerScore = 0;
         }
+        sc.shownScore = rs.getLong("shown_score");
+        sc.details = ScoreDetails.fromJson(rs.getString("lazer_data"));
         sc.pp = rs.getFloat("pp");
         sc.acc = rs.getFloat("acc");
         sc.maxCombo = rs.getInt("max_combo");
@@ -978,8 +1059,7 @@ public class ScoreRepository {
     }
 
     public static double withBonusPp(double weightedPp, int rankedPbCount) {
-        int clamped = Math.min(Math.max(rankedPbCount, 0), 25397);
-        return weightedPp + 416.6667 * (1.0 - Math.pow(0.9994, clamped));
+        return weightedPp + (417.0 - 1.0 / 3.0) * (1.0 - Math.pow(0.995, Math.clamp(rankedPbCount, 0, 1000)));
     }
 
     public static float calculateWeightedAccuracy(List<Double> topAccValues) {
@@ -1030,6 +1110,11 @@ public class ScoreRepository {
     }
 
     private int computeWeightedPp(Connection conn, int userId, int mode) throws SQLException {
+        return (int) Math.round(exactPp(conn, userId, mode));
+    }
+
+    /** The pp of a player before they are rounded for the table of statistics. */
+    public double exactPp(Connection conn, int userId, int mode) throws SQLException {
         String ppSql = """
                 SELECT SUM(pp * POW(0.95, rn - 1)) AS weighted_pp, COUNT(*) AS pb_count
                 FROM (
@@ -1051,7 +1136,7 @@ public class ScoreRepository {
                     int pbCount = rs.getInt("pb_count");
                     double wpp = rs.getDouble("weighted_pp");
                     if (pbCount <= 0 || rs.wasNull()) return 0;
-                    return (int) Math.round(withBonusPp(wpp, pbCount));
+                    return withBonusPp(wpp, pbCount);
                 }
             }
         }

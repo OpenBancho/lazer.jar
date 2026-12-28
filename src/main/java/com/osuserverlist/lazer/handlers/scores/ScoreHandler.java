@@ -126,7 +126,7 @@ public class ScoreHandler {
             }
         }
         if (position < 0) {
-            position = databaseManager.scores().findScoreRank(best.mapMd5, mode, best.pp, best.score);
+            position = databaseManager.scores().findScoreRank(best.mapMd5, mode, best.pp, best.shownScore);
         }
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("position", position);

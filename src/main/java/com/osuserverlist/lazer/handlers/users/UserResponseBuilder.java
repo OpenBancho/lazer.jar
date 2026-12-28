@@ -7,6 +7,7 @@ import com.osuserverlist.lazer.database.UserRepository;
 import com.osuserverlist.lazer.handlers.beatmaps.BeatmapHandler;
 
 import com.osuserverlist.lazer.config.ServerConfig;
+import com.osuserverlist.lazer.models.ScoreDetails;
 import com.osuserverlist.lazer.models.User;
 import com.osuserverlist.lazer.models.UserStatistics;
 
@@ -41,13 +42,13 @@ public class UserResponseBuilder {
         Map<String, Object> country = countryOf(user.country);
         root.put("country_code", country.get("code"));
         root.put("country", country);
-        root.put("team", teamOf(user.team));
+        root.put("team", teamOf(user.team, config));
 
         String avatarUrl = getAvatarUrl(user.id, config);
         root.put("avatar_url", avatarUrl);
         root.put("custom_avatar_url", avatarUrl);
 
-        String coverUrl = getCoverUrl(user.customBanner, config);
+        String coverUrl = getCoverUrl(user.customBanner, user.id, config);
 
         Map<String, Object> cover = new LinkedHashMap<>();
         cover.put("custom_url", coverUrl);
@@ -67,7 +68,8 @@ public class UserResponseBuilder {
         boolean isAdmin = (user.privileges & ((1 << 12) | (1 << 13) | (1 << 14))) != 0;
 
         root.put("is_active", true);
-        root.put("is_bot", false);
+        root.put("is_bot", isBot(user.id));
+        root.put("title", isBot(user.id) ? null : titleOf(user));
         root.put("is_deleted", false);
         root.put("is_online", isOnline);
         root.put("is_supporter", isSupporter);
@@ -168,6 +170,7 @@ public class UserResponseBuilder {
         root.put("session_verification_method", null);
         root.put("score_processing_notice_url", "");
         root.put("previous_usernames", Collections.emptyList());
+        root.put("active_tournament_banners", Collections.emptyList());
 
         // Custom badges & Staff group
         java.util.List<Map<String, Object>> badges = new java.util.ArrayList<>();
@@ -196,14 +199,26 @@ public class UserResponseBuilder {
         return root;
     }
 
-    /** What the game reads as APITeam, or null. Clans have no picture. */
-    public static Map<String, Object> teamOf(User.Team team) {
+    /** The account of BanchoBot, which bancho.jar creates first. */
+    public static boolean isBot(int userId) {
+        return userId == 1;
+    }
+
+    /** What stands under the name of somebody who works here, or null. */
+    static String titleOf(User user) {
+        if ((user.privileges & (1 << 14)) != 0) return "Developer";
+        if ((user.privileges & (1 << 13)) != 0) return "Administrator";
+        return (user.privileges & (1 << 12)) != 0 ? "Moderator" : null;
+    }
+
+    /** What the game reads as APITeam, or null. */
+    public static Map<String, Object> teamOf(User.Team team, ServerConfig config) {
         if (team == null) return null;
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("id", team.id());
         map.put("name", team.name());
         map.put("short_name", team.tag());
-        map.put("flag_url", null);
+        map.put("flag_url", team.flag() == null || team.flag().isBlank() ? null : config.pictureUrl(team.flag()));
         return map;
     }
 
@@ -236,11 +251,11 @@ public class UserResponseBuilder {
         map.put("user_id", sc.userId);
         map.put("beatmap_id", sc.mapId);
         map.put("ruleset_id", sc.mode);
-        long displayScore = sc.lazerScore > 0 ? sc.lazerScore : sc.score;
+        long displayScore = sc.shownScore > 0 ? sc.shownScore : sc.lazerScore > 0 ? sc.lazerScore : sc.score;
         map.put("total_score", displayScore);
-        map.put("total_score_without_mods", displayScore);
+        map.put("total_score_without_mods", sc.details != null ? sc.details.totalScoreWithoutMods() : displayScore);
         map.put("legacy_total_score", sc.score);
-        map.put("accuracy", sc.acc > 1.0f ? (double) sc.acc / 100.0 : (double) sc.acc);
+        map.put("accuracy", exactAccuracy(sc));
         map.put("pp", (double) sc.pp);
         map.put("max_combo", sc.maxCombo);
         map.put("rank", sc.grade != null && !sc.grade.isBlank() ? sc.grade.toUpperCase() : "D");
@@ -250,32 +265,21 @@ public class UserResponseBuilder {
         userObj.put("id", sc.userId);
         userObj.put("username", sc.username != null && !sc.username.isBlank() ? sc.username : "User " + sc.userId);
         userObj.put("country_code", sc.country != null && !sc.country.isBlank() ? sc.country.toUpperCase() : "XX");
-        userObj.put("team", teamOf(sc.team));
+        userObj.put("team", teamOf(sc.team, config));
         userObj.put("avatar_url", getAvatarUrl(sc.userId, config));
-        userObj.put("cover_url", getCoverUrl(null, config));
+        userObj.put("cover_url", getCoverUrl(null, sc.userId, config));
         map.put("user", userObj);
 
         // Deserialize lossless lazer mods JSON when present; otherwise reconstruct from legacy bitmask.
         map.put("mods", resolveScoreMods(sc));
 
-        Map<String, Object> statistics = new LinkedHashMap<>();
-        statistics.put("great", sc.n300);
-        statistics.put("ok", sc.n100);
-        statistics.put("meh", sc.n50);
-        statistics.put("miss", sc.nmiss);
-        statistics.put("perfect", sc.ngeki);
-        statistics.put("good", sc.nkatu);
-        map.put("statistics", statistics);
-
-        Map<String, Object> maxStats = new LinkedHashMap<>();
-        int mapMax = sc.mapMaxCombo > 0 ? sc.mapMaxCombo : (sc.n300 + sc.n100 + sc.n50 + sc.nmiss);
-        if (mapMax > 0) {
-            maxStats.put("great", mapMax);
-        }
-        map.put("maximum_statistics", maxStats);
+        map.put("statistics", sc.details != null ? sc.details.statistics() : ScoreDetails.statistics(sc));
+        map.put("maximum_statistics", sc.details != null && !sc.details.maximumStatistics().isEmpty()
+                ? sc.details.maximumStatistics() : ScoreDetails.maximumStatistics(sc));
 
         String endedAt = ISO_FORMATTER.format(Instant.ofEpochSecond(sc.playTimeEpochSec));
-        map.put("started_at", endedAt);
+        map.put("started_at", sc.timeElapsed <= 0 ? null
+                : ISO_FORMATTER.format(Instant.ofEpochMilli(sc.playTimeEpochSec * 1000 - sc.timeElapsed)));
         map.put("ended_at", endedAt);
         map.put("created_at", endedAt);
         map.put("has_replay", com.osuserverlist.lazer.replay.ReplayStore.exists(sc.id));
@@ -296,7 +300,7 @@ public class UserResponseBuilder {
         bm.put("ar", (double) sc.ar);
         bm.put("drain", (double) sc.hp);
         bm.put("accuracy", (double) sc.od);
-        bm.put("max_combo", sc.mapMaxCombo > 0 ? sc.mapMaxCombo : (mapMax > 0 ? mapMax : null));
+        bm.put("max_combo", sc.mapMaxCombo > 0 ? sc.mapMaxCombo : null);
         bm.put("checksum", sc.mapMd5 != null ? sc.mapMd5 : "");
         bm.put("mode_int", sc.mode % 4);
 
@@ -314,6 +318,14 @@ public class UserResponseBuilder {
         map.put("beatmapset", bms);
 
         return map;
+    }
+
+    private static double exactAccuracy(com.osuserverlist.lazer.models.ScoreRecord sc) {
+        if (sc.details != null) return sc.details.accuracy();
+        if (sc.lazerScore == 0 && sc.n300 + sc.n100 + sc.nmiss > 0) {
+            return com.osuserverlist.lazer.calculators.ScoreSimulator.calculateAccuracy(sc.mode % 4, sc.n300, sc.n100, sc.n50, sc.nmiss, sc.ngeki, sc.nkatu);
+        }
+        return sc.acc > 1.0f ? sc.acc / 100.0 : sc.acc;
     }
 
     public static java.util.List<Map<String, Object>> resolveScoreMods(com.osuserverlist.lazer.models.ScoreRecord sc) {
@@ -593,9 +605,12 @@ public class UserResponseBuilder {
         return (int) Math.round(h * 60) % 360;
     }
 
-    public static String getCoverUrl(String customBanner, ServerConfig config) {
+    private static final String STANDARD_COVER = "https://assets.ppy.sh/user-cover-presets/1/df28696b58541a9e67f6755918951d542d93bdf1da41720fcca2fd2c1ea8cf51.jpeg";
+
+    public static String getCoverUrl(String customBanner, int userId, ServerConfig config) {
         if (customBanner == null || customBanner.isBlank()) {
-            return config.profileBanner();
+            // Without one the page would have a black header, so it gets the one osu! gives such players.
+            return config.profileBanner() != null ? config.profileBanner() : STANDARD_COVER;
         }
         String banner = customBanner.trim();
         if (banner.startsWith("http://") || banner.startsWith("https://")) {
@@ -612,13 +627,13 @@ public class UserResponseBuilder {
         Map<String, Object> country = countryOf(user.country);
         userObj.put("country_code", country.get("code"));
         userObj.put("country", country);
-        userObj.put("team", teamOf(user.team));
+        userObj.put("team", teamOf(user.team, config));
 
         String avatarUrl = getAvatarUrl(user.id, config);
         userObj.put("avatar_url", avatarUrl);
         userObj.put("custom_avatar_url", avatarUrl);
 
-        String coverUrl = getCoverUrl(user.customBanner, config);
+        String coverUrl = getCoverUrl(user.customBanner, user.id, config);
         Map<String, Object> cover = new LinkedHashMap<>();
         cover.put("custom_url", coverUrl);
         cover.put("url", coverUrl);
@@ -628,7 +643,7 @@ public class UserResponseBuilder {
 
         boolean isSupporter = user.donorEnd > (System.currentTimeMillis() / 1000);
         userObj.put("is_active", true);
-        userObj.put("is_bot", false);
+        userObj.put("is_bot", isBot(user.id));
         userObj.put("is_deleted", false);
         userObj.put("is_online", false);
         userObj.put("is_supporter", isSupporter);

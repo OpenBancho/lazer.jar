@@ -138,7 +138,9 @@ public class RelationshipsHandler implements Handler {
             item.put("relation_type", type);
             item.put("mutual", mutual);
             item.put("target", buildTarget(target));
-            ctx.status(200).json(item);
+            Map<String, Object> answer = new LinkedHashMap<>(item);
+            answer.put("user_relation", item); // where the game looks for it
+            ctx.status(200).json(answer);
         } else {
             databaseManager.users().removeRelationship(tokenData.userId, targetId, type);
             ctx.status(204);

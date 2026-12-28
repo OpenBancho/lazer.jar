@@ -38,6 +38,9 @@ public class MatchmakingRepository {
             st.executeUpdate("CREATE TABLE IF NOT EXISTS ranked_play_ratings (user_id INT NOT NULL, pool_id INT NOT NULL, "
                     + "rating INT NOT NULL, PRIMARY KEY (user_id, pool_id), INDEX idx_ranked_play_pool (pool_id))");
         }
+        for (String column : List.of("plays", "total_points", "first_placements")) {
+            db.ensureColumn("ranked_play_ratings", column, "INT NOT NULL DEFAULT 0");
+        }
     }
 
     public int countMaps(Pool pool) {
@@ -114,18 +117,25 @@ public class MatchmakingRepository {
         }
     }
 
-    public void saveRatings(int poolId, Map<Integer, Integer> ratings) {
+    /** What a finished match brought a player. Quick play has points instead of a rating. */
+    public record Result(int rating, int points, boolean won) {}
+
+    public void saveResults(int poolId, Map<Integer, Result> results) {
         try (Connection conn = db.getConnection();
-             PreparedStatement st = conn.prepareStatement("REPLACE INTO ranked_play_ratings (user_id, pool_id, rating) VALUES (?, ?, ?)")) {
-            for (var entry : ratings.entrySet()) {
+             PreparedStatement st = conn.prepareStatement("INSERT INTO ranked_play_ratings (user_id, pool_id, rating, plays, total_points, first_placements) "
+                     + "VALUES (?, ?, ?, 1, ?, ?) ON DUPLICATE KEY UPDATE rating = VALUES(rating), plays = plays + 1, "
+                     + "total_points = total_points + VALUES(total_points), first_placements = first_placements + VALUES(first_placements)")) {
+            for (var entry : results.entrySet()) {
                 st.setInt(1, entry.getKey());
                 st.setInt(2, poolId);
-                st.setInt(3, entry.getValue());
+                st.setInt(3, entry.getValue().rating());
+                st.setInt(4, entry.getValue().points());
+                st.setInt(5, entry.getValue().won() ? 1 : 0);
                 st.addBatch();
             }
             st.executeBatch();
         } catch (SQLException e) {
-            logger.error("The ratings {} of pool {} could not be saved: {}", ratings, poolId, e.getMessage());
+            logger.error("The results {} of pool {} could not be saved: {}", results, poolId, e.getMessage());
         }
     }
 

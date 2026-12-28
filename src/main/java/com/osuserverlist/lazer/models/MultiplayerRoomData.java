@@ -64,7 +64,8 @@ public class MultiplayerRoomData {
         public int queueMode = 0; // 0 = HostOnly, 1 = AllPlayers, 2 = AllPlayersRoundRobin
         public long autoStartDurationMs = 0;
         public boolean autoSkip = false;
-        public Integer maxParticipants = 16;
+        /** Without a limit the game shows no places. */
+        public Integer maxParticipants = null;
 
         public RoomSettings() {}
 
@@ -144,6 +145,11 @@ public class MultiplayerRoomData {
         public long createdAt = System.currentTimeMillis();
 
         public PlaylistItem() {}
+
+        /** Whether a player may add this to the mods of the room. With freestyle everybody chooses for themselves. */
+        public boolean allowsMod(Map<String, Object> mod) {
+            return freestyle || allowedMods.stream().anyMatch(allowed -> String.valueOf(allowed.get("acronym")).equalsIgnoreCase(String.valueOf(mod.get("acronym"))));
+        }
     }
 
     public static class Room {
@@ -165,6 +171,10 @@ public class MultiplayerRoomData {
         public long createdAt = System.currentTimeMillis();
         public long lastActivity = System.currentTimeMillis();
         public volatile boolean introSkipPassed = false;
+        /** Nobody may change their team or place. */
+        public volatile boolean locked = false;
+        /** Who sits where, in a room with a limit; null in one without. */
+        public volatile Integer[] slots = null;
         /** Only of quick play and ranked play, whose rooms belong to nobody. */
         public volatile MatchmakingData.MatchState matchState = null;
 
@@ -177,10 +187,51 @@ public class MultiplayerRoomData {
             }
         }
 
+        /** Gives everyone a place who has none, takes those back whose player left. True when something changed. */
+        public synchronized boolean arrangeSlots() {
+            Integer max = settings.maxParticipants;
+            boolean live = settings.matchType == 1 || settings.matchType == 2;
+            Integer[] before = slots;
+            if (!live || matchState != null || max == null || max <= 0) {
+                slots = null;
+                return before != null;
+            }
+            Integer[] now = new Integer[Math.max(max, users.size())];
+            Set<Integer> seated = new HashSet<>();
+            for (int i = 0; before != null && i < Math.min(before.length, now.length); i++) {
+                if (before[i] != null && users.containsKey(before[i]) && seated.add(before[i])) now[i] = before[i];
+            }
+            List<Integer> standing = new ArrayList<>(users.keySet());
+            standing.removeAll(seated);
+            if (standing.remove((Integer) hostUserId)) standing.add(0, hostUserId);
+            for (int i = 0; i < now.length && !standing.isEmpty(); i++) {
+                if (now[i] == null) now[i] = standing.remove(0);
+            }
+            slots = now;
+            return !Arrays.equals(before, now);
+        }
+
+        /** False when the place is taken, or there are none. */
+        public synchronized boolean takeSlot(int userId, int slot) {
+            if (slots == null || slot < 0 || slot >= slots.length || slots[slot] != null || !users.containsKey(userId)) return false;
+            Integer[] now = slots.clone();
+            for (int i = 0; i < now.length; i++) {
+                if (now[i] != null && now[i] == userId) now[i] = null;
+            }
+            now[slot] = userId;
+            slots = now;
+            return true;
+        }
+
         public boolean isEnded() {
             if (state == RoomState.CLOSED) return true;
             if (endsAt != null && endsAt <= System.currentTimeMillis()) return true;
             return false;
+        }
+
+        /** What is played next or right now, or null. */
+        public PlaylistItem currentItem() {
+            return playlist.stream().filter(item -> item.id == settings.playlistItemId).findFirst().orElse(null);
         }
 
         public boolean hasPlaylistItem(long id) {
@@ -275,6 +326,9 @@ public class MultiplayerRoomData {
         public double totalAccuracy = 0.0;
         public int maxCombo = 0;
         public float totalPp = 0.0f;
+        /** Items with a passed play. */
+        public int completed = 0;
+        public final Map<Long, Integer> attemptsOnItem = new java.util.concurrent.ConcurrentHashMap<>();
     }
 
     public static class RoomScoreToken {

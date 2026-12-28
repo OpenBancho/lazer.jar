@@ -19,4 +19,6 @@ public class BeatmapRecord {
     public float hp;
     public float diff;
     public int plays;
+    /** When it was changed last, in seconds since 1970, or 0. */
+    public long lastUpdate;
 }

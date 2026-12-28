@@ -66,7 +66,7 @@ public class ServerConfig {
                 : Files.isDirectory(Path.of("../bancho.jar/data")) ? "../bancho.jar/data/ss" : "data/ss").toAbsolutePath().normalize();
         this.osuApiKey = dotenv.get("OSU_API_KEY", "");
         this.directSearch = dotenv.get("DIRECT_SEARCH", "https://osu.direct/api/search");
-        this.directSearchV2 = dotenv.get("DIRECT_SEARCH_V2", "https://catboy.best/api/v2/search");
+        this.directSearchV2 = dotenv.get("DIRECT_SEARCH_V2", "https://osu.direct/api/v2/search");
         this.directDownload = dotenv.get("DIRECT_DOWNLOAD", "https://catboy.best/d");
 
         this.staffApiKeys = dotenv.get("STAFF_API_KEYS", "");

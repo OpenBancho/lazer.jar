@@ -28,8 +28,8 @@ class Wave1FixesTest {
     @Test
     void bonusPpAndWeightedAccuracyWork() {
         assertEquals(0.0, ScoreRepository.withBonusPp(0.0, 0), 1e-6);
-        assertEquals(416.6667 * (1.0 - Math.pow(0.9994, 10)), ScoreRepository.withBonusPp(0.0, 10), 1e-4);
-        assertEquals(ScoreRepository.withBonusPp(100.0, 25397), ScoreRepository.withBonusPp(100.0, 99999), 1e-6);
+        assertEquals((417.0 - 1.0 / 3.0) * (1.0 - Math.pow(0.995, 10)), ScoreRepository.withBonusPp(0.0, 10), 1e-4);
+        assertEquals(ScoreRepository.withBonusPp(100.0, 1000), ScoreRepository.withBonusPp(100.0, 99999), 1e-6);
 
         assertEquals(0f, ScoreRepository.calculateWeightedAccuracy(Collections.emptyList()), 1e-6);
         // Mixed fraction and percentage inputs normalize properly
