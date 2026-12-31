@@ -44,6 +44,8 @@ dependencies {
     implementation("com.fasterxml.jackson.datatype:jackson-datatype-jsr310:$jacksonVersion")
 
     implementation("com.zaxxer:HikariCP:$hikariVersion")
+    // Made by shared/build.sh in bjar-docker: the code that is the same in all three servers
+    implementation(fileTree("libs") { include("openbancho-shared-*.jar") })
     implementation("com.mysql:mysql-connector-j:$mysqlVersion")
 
     implementation("io.github.cdimascio:java-dotenv:$dotenvVersion")

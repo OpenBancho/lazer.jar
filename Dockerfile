@@ -10,6 +10,7 @@ RUN apt-get update && \
 
 COPY gradlew gradlew.bat ./
 COPY gradle/ gradle/
+COPY libs/ libs/
 COPY build.gradle.kts settings.gradle.kts gradle.properties ./
 
 RUN chmod +x gradlew

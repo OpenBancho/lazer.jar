@@ -1,5 +1,6 @@
 package com.osuserverlist.lazer.plugin;
 
+import com.osuserverlist.shared.plugin.PluginFolder;
 import java.io.IOException;
 import java.io.Reader;
 import java.io.UncheckedIOException;
@@ -25,7 +26,7 @@ import org.pf4j.PluginWrapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.osuserverlist.lazer.plugin.PluginFolder.Status;
+import com.osuserverlist.shared.plugin.PluginFolder.Status;
 import com.osuserverlist.lazer.plugin.api.AddressCheck;
 import com.osuserverlist.lazer.plugin.api.ClientCheck;
 import com.osuserverlist.lazer.plugin.api.LazerContext;

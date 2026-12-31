@@ -130,6 +130,7 @@ public class App {
         // Before anything can open a room, so that no id is given out twice
         com.osuserverlist.lazer.multiplayer.RoomStore roomStore = new com.osuserverlist.lazer.multiplayer.RoomStore(databaseManager, multiplayerManager);
         roomStore.start();
+        multiplayerManager.setMatchScorePersister(new com.osuserverlist.lazer.multiplayer.MatchHistory(databaseManager)::save);
         com.osuserverlist.lazer.multiplayer.DailyChallengeService dailyChallengeService = new com.osuserverlist.lazer.multiplayer.DailyChallengeService(databaseManager, multiplayerManager, authService, beatmapHandler, config);
         RoomHandler roomHandler = new RoomHandler(authService, databaseManager, multiplayerManager, onlineManager, config, spectatorHub);
         com.osuserverlist.lazer.signalr.MetadataHub metadataHub = new com.osuserverlist.lazer.signalr.MetadataHub(authService, databaseManager, onlineManager);

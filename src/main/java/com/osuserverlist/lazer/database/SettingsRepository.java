@@ -2,7 +2,7 @@ package com.osuserverlist.lazer.database;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.osuserverlist.lazer.calculators.PpSystem;
+import com.osuserverlist.shared.pp.PpSystem;
 import com.osuserverlist.lazer.config.ServerConfig.Customization;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;

@@ -134,7 +134,7 @@ public class CrossServerBridge {
                     }
                 }
                 case "pp_system" -> com.osuserverlist.lazer.calculators.PerformanceCalculator.use(
-                        com.osuserverlist.lazer.calculators.PpSystem.byId(node.path("system").asText("")));
+                        com.osuserverlist.shared.pp.PpSystem.byId(node.path("system").asText("")));
                 case "user_restrict" -> {
                     int userId = node.path("user_id").asInt(0);
                     if (userId > 0) {

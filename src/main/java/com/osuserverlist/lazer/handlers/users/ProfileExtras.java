@@ -117,6 +117,18 @@ public class ProfileExtras {
                 root.put("page", Map.of("html", toHtml(raw), "raw", raw));
             }
 
+            // bancho.jar writes them down when a name changes
+            try (PreparedStatement st = conn.prepareStatement("SELECT name FROM username_history WHERE user_id = ? AND name <> ? "
+                    + "GROUP BY name ORDER BY MAX(id) DESC LIMIT 20")) {
+                st.setInt(1, user.id);
+                st.setString(2, user.name);
+                List<String> names = new ArrayList<>();
+                try (ResultSet rs = st.executeQuery()) {
+                    while (rs.next()) names.add(rs.getString(1));
+                }
+                root.put("previous_usernames", names);
+            }
+
             // Counters
             root.put("favourite_beatmapset_count", scalar(conn, "SELECT COUNT(*) FROM favourites WHERE userid = ?", user.id));
             root.put("ranked_beatmapset_count", countSets(conn, user.name, "1, 2"));

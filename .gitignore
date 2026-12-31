@@ -34,3 +34,7 @@ desktop.ini
 *.jar
 !gradle/wrapper/gradle-wrapper.jar
 /.env.bak*
+
+# The shared code, see build.gradle.kts
+!/libs/
+!/libs/openbancho-shared-*.jar

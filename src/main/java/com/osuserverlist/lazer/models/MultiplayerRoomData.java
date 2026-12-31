@@ -177,6 +177,9 @@ public class MultiplayerRoomData {
         public volatile Integer[] slots = null;
         /** Only of quick play and ranked play, whose rooms belong to nobody. */
         public volatile MatchmakingData.MatchState matchState = null;
+        /** Of the match in the history, and of the game each item became there. */
+        public Integer historyId = null;
+        public final Map<Long, Integer> historyGames = new HashMap<>();
 
         public Room(long roomId, int hostUserId) {
             this.roomId = roomId;

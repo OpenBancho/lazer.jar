@@ -1,5 +1,6 @@
 package com.osuserverlist.lazer.database;
 
+import com.osuserverlist.shared.database.DatabaseChanges;
 import com.osuserverlist.lazer.models.MatchmakingData.Pool;
 import com.osuserverlist.lazer.models.MultiplayerRoomData.PlaylistItem;
 import org.slf4j.Logger;
@@ -33,13 +34,11 @@ public class MatchmakingRepository {
         this.db = db;
     }
 
-    void ensureTable() throws SQLException {
-        try (Connection conn = db.getConnection(); Statement st = conn.createStatement()) {
-            st.executeUpdate("CREATE TABLE IF NOT EXISTS ranked_play_ratings (user_id INT NOT NULL, pool_id INT NOT NULL, "
-                    + "rating INT NOT NULL, PRIMARY KEY (user_id, pool_id), INDEX idx_ranked_play_pool (pool_id))");
-        }
+    void tables(Connection conn, Statement st) throws SQLException {
+        st.executeUpdate("CREATE TABLE IF NOT EXISTS ranked_play_ratings (user_id INT NOT NULL, pool_id INT NOT NULL, "
+                + "rating INT NOT NULL, PRIMARY KEY (user_id, pool_id), INDEX idx_ranked_play_pool (pool_id))");
         for (String column : List.of("plays", "total_points", "first_placements")) {
-            db.ensureColumn("ranked_play_ratings", column, "INT NOT NULL DEFAULT 0");
+            DatabaseChanges.addColumn(conn, st, "ranked_play_ratings", column, "INT NOT NULL DEFAULT 0");
         }
     }
 

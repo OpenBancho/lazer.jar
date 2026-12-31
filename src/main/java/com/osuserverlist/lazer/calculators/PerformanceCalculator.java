@@ -1,5 +1,8 @@
 package com.osuserverlist.lazer.calculators;
 
+import com.osuserverlist.shared.pp.PpSystem;
+import com.osuserverlist.shared.pp.PpPlay;
+import com.osuserverlist.shared.pp.NativePp;
 import io.github.nanamochi.osu_native.wrapper.attributes.difficulty.DifficultyAttributes;
 import io.github.nanamochi.osu_native.wrapper.factories.DifficultyCalculatorFactory;
 import io.github.nanamochi.osu_native.wrapper.objects.*;

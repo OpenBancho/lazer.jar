@@ -80,11 +80,9 @@ public class BeatmapRepository {
         if (bm.md5 != null && !bm.md5.isBlank()) beatmapMd5Cache.put(bm.md5, new CacheEntry<>(bm, exp));
     }
 
-    void ensureDetailsTable() throws SQLException {
-        try (Connection conn = db.getConnection(); Statement st = conn.createStatement()) {
-            st.executeUpdate("CREATE TABLE IF NOT EXISTS lazer_map_details (set_id INT NOT NULL PRIMARY KEY, data MEDIUMTEXT NOT NULL, "
-                    + "fetched_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP) DEFAULT CHARSET=utf8mb4");
-        }
+    void tables(Statement st) throws SQLException {
+        st.executeUpdate("CREATE TABLE IF NOT EXISTS lazer_map_details (set_id INT NOT NULL PRIMARY KEY, data MEDIUMTEXT NOT NULL, "
+                + "fetched_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP) DEFAULT CHARSET=utf8mb4");
     }
 
     /** Asks osu! for the details of the maps that are here already, one set a second: osu! allows 60 questions a minute. */

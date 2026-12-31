@@ -169,7 +169,7 @@ public class UserResponseBuilder {
 
         root.put("session_verification_method", null);
         root.put("score_processing_notice_url", "");
-        root.put("previous_usernames", Collections.emptyList());
+        root.put("previous_usernames", Collections.emptyList()); // filled in by ProfileExtras
         root.put("active_tournament_banners", Collections.emptyList());
 
         // Custom badges & Staff group

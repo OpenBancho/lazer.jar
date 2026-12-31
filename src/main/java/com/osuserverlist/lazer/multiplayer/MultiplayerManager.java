@@ -57,6 +57,13 @@ public class MultiplayerManager {
         this.playlistScorePersister = persister;
     }
 
+    private volatile ScorePersister matchScorePersister;
+
+    /** For the rooms where everybody plays at the same time. */
+    public void setMatchScorePersister(ScorePersister persister) {
+        this.matchScorePersister = persister;
+    }
+
     private volatile ScorePersister scorePersister;
 
     public void setScorePersister(ScorePersister persister) {
@@ -678,7 +685,7 @@ public class MultiplayerManager {
 
         ScorePersister persister = room == null ? null
                 : isServerOwned(room) ? scorePersister
-                : isPlaylist(room) ? playlistScorePersister : null;
+                : isPlaylist(room) ? playlistScorePersister : matchScorePersister;
 
         if (persister != null) {
             try {

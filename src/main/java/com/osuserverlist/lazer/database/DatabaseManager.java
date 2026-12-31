@@ -1,5 +1,9 @@
 package com.osuserverlist.lazer.database;
 
+import static com.osuserverlist.shared.database.DatabaseChanges.addColumn;
+
+import com.osuserverlist.shared.database.DatabaseChanges;
+import com.osuserverlist.shared.database.DatabaseChanges.Change;
 import com.osuserverlist.lazer.config.ServerConfig;
 import com.osuserverlist.lazer.plugin.PluginHost;
 import com.zaxxer.hikari.HikariConfig;
@@ -91,21 +95,9 @@ public class DatabaseManager {
         try {
             this.dataSource = new HikariDataSource(hikariConfig);
             logger.info("Connected to MySQL database [{}] at {}:{}", config.dbName, config.dbHost, config.dbPort);
-            ensureLazerScoreColumn();
-            ensureLazerModsColumn();
-            ensureScoreDetails();
-            ensureScorePinsTable();
-            ensureNotificationsTable();
-            ensureUserAchievementsTimestamp();
-            ensureColumn("users", "pm_friends_only", "TINYINT(1) NOT NULL DEFAULT 0");
-            ensureColumn("users", "email_verified", "TINYINT(1) NOT NULL DEFAULT 1");
-            for (String column : List.of("location", "interests", "occupation", "twitter", "discord", "website")) {
-                ensureColumn("users", column, "VARCHAR(100) NOT NULL DEFAULT ''");
-            }
-            ensureColumn("clans", "flag", "VARCHAR(64) NULL");
-            ensureReplayViews();
-            matchmaking.ensureTable();
-            beatmaps.ensureDetailsTable();
+            DatabaseChanges.run(dataSource, "lazer", changes());
+            // The numbered changes of bancho.jar this server works with.
+            DatabaseChanges.await(dataSource, "bancho", BANCHO_CHANGE);
         } catch (Exception e) {
             logger.error("Failed to connect to MySQL database: {}", e.getMessage());
             throw new IllegalStateException("Failed to initialize MySQL database", e);
@@ -141,54 +133,58 @@ public class DatabaseManager {
         }
     }
 
-    private void ensureLazerScoreColumn() {
-        try (Connection conn = getConnection();
-             Statement stmt = conn.createStatement()) {
-            DatabaseMetaData meta = conn.getMetaData();
-            try (ResultSet rs = meta.getColumns(conn.getCatalog(), null, "scores", "lazer_score")) {
-                if (!rs.next()) {
-                    logger.info("Adding 'lazer_score' column to scores table...");
-                    stmt.executeUpdate("ALTER TABLE scores ADD COLUMN lazer_score BIGINT NOT NULL DEFAULT 0");
-                    logger.info("'lazer_score' column added successfully.");
-                }
-            }
-        } catch (Exception e) {
-            logger.warn("Could not check/add lazer_score column: {}", e.getMessage());
-        }
-    }
+    private static final int BANCHO_CHANGE = 3;
 
-    private void ensureLazerModsColumn() {
-        try (Connection conn = getConnection();
-             Statement stmt = conn.createStatement()) {
-            DatabaseMetaData meta = conn.getMetaData();
-            try (ResultSet rs = meta.getColumns(conn.getCatalog(), null, "scores", "lazer_mods")) {
-                if (!rs.next()) {
-                    logger.info("Adding 'lazer_mods' column to scores table...");
-                    stmt.executeUpdate("ALTER TABLE scores ADD COLUMN lazer_mods TEXT NULL");
-                    logger.info("'lazer_mods' column added successfully.");
-                }
+    /** Add new ones at the end and leave the old ones alone: each runs once. */
+    private List<Change> changes() {
+        return List.of(new Change(1, "Everything up to the end of 2026", (conn, stmt) -> {
+            addColumn(conn, stmt, "scores", "lazer_score", "BIGINT NOT NULL DEFAULT 0");
+            addColumn(conn, stmt, "scores", "lazer_mods", "TEXT NULL");
+            scoreDetails(conn, stmt);
+            stmt.executeUpdate("CREATE TABLE IF NOT EXISTS score_pins (" +
+                    "score_id BIGINT NOT NULL PRIMARY KEY, " +
+                    "user_id INT NOT NULL, " +
+                    "pinned_order INT NOT NULL DEFAULT 0, " +
+                    "created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, " +
+                    "INDEX idx_score_pins_user (user_id)) DEFAULT CHARSET=utf8mb4");
+            stmt.executeUpdate("CREATE TABLE IF NOT EXISTS lazer_notifications (" +
+                    "id BIGINT AUTO_INCREMENT PRIMARY KEY, " +
+                    "user_id INT NOT NULL, " +
+                    "name VARCHAR(64) NOT NULL, " +
+                    "category VARCHAR(32) NOT NULL DEFAULT 'system', " +
+                    "details_json TEXT NOT NULL, " +
+                    "is_read TINYINT(1) NOT NULL DEFAULT 0, " +
+                    "created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, " +
+                    "INDEX idx_lazer_notif_user (user_id, is_read, id)) DEFAULT CHARSET=utf8mb4");
+            addColumn(conn, stmt, "user_achievements", "achieved_at", "TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP");
+            addColumn(conn, stmt, "users", "pm_friends_only", "TINYINT(1) NOT NULL DEFAULT 0");
+            addColumn(conn, stmt, "users", "email_verified", "TINYINT(1) NOT NULL DEFAULT 1");
+            for (String column : List.of("location", "interests", "occupation", "twitter", "discord", "website")) {
+                addColumn(conn, stmt, "users", column, "VARCHAR(100) NOT NULL DEFAULT ''");
             }
-        } catch (Exception e) {
-            logger.warn("Could not check/add lazer_mods column: {}", e.getMessage());
-        }
+            addColumn(conn, stmt, "clans", "flag", "VARCHAR(64) NULL");
+            // How often the replays of a player were watched, by month. bancho.jar counts here too.
+            stmt.executeUpdate("CREATE TABLE IF NOT EXISTS replay_views (user_id INT NOT NULL, month DATE NOT NULL, count INT NOT NULL DEFAULT 0, "
+                    + "PRIMARY KEY (user_id, month)) DEFAULT CHARSET=utf8mb4");
+            matchmaking.tables(conn, stmt);
+            beatmaps.tables(stmt);
+        }));
     }
 
     /** Room for everything the game tells about a play, and for the whole accuracy. bancho.jar does the same, whichever starts first. */
-    private void ensureScoreDetails() throws SQLException {
-        try (Connection conn = getConnection(); Statement stmt = conn.createStatement()) {
-            DatabaseMetaData meta = conn.getMetaData();
-            try (ResultSet rs = meta.getColumns(conn.getCatalog(), null, "scores", "lazer_data")) {
-                if (!rs.next()) stmt.executeUpdate("ALTER TABLE scores ADD COLUMN lazer_data TEXT NULL");
-            }
-            try (ResultSet rs = meta.getColumns(conn.getCatalog(), null, "scores", "acc")) {
-                if (!rs.next() || !"FLOAT".equalsIgnoreCase(rs.getString("TYPE_NAME")) || rs.getInt("DECIMAL_DIGITS") != 3) return;
-            }
-            stmt.executeUpdate("ALTER TABLE scores MODIFY COLUMN acc DOUBLE NOT NULL");
-            stmt.executeUpdate("ALTER TABLE stats MODIFY COLUMN acc DOUBLE NOT NULL DEFAULT 0");
-            // It was cut to three digits. For the plays of stable the hits tell the rest.
-            stmt.executeUpdate(EXACT_ACCURACY);
-            logger.info("The accuracy of scores is now stored in full");
+    private static void scoreDetails(Connection conn, Statement stmt) throws SQLException {
+        DatabaseMetaData meta = conn.getMetaData();
+        try (ResultSet rs = meta.getColumns(conn.getCatalog(), null, "scores", "lazer_data")) {
+            if (!rs.next()) stmt.executeUpdate("ALTER TABLE scores ADD COLUMN lazer_data TEXT NULL");
         }
+        try (ResultSet rs = meta.getColumns(conn.getCatalog(), null, "scores", "acc")) {
+            if (!rs.next() || !"FLOAT".equalsIgnoreCase(rs.getString("TYPE_NAME")) || rs.getInt("DECIMAL_DIGITS") != 3) return;
+        }
+        stmt.executeUpdate("ALTER TABLE scores MODIFY COLUMN acc DOUBLE NOT NULL");
+        stmt.executeUpdate("ALTER TABLE stats MODIFY COLUMN acc DOUBLE NOT NULL DEFAULT 0");
+        // It was cut to three digits. For the plays of stable the hits tell the rest.
+        stmt.executeUpdate(EXACT_ACCURACY);
+        logger.info("The accuracy of scores is now stored in full");
     }
 
     /** Also in DatabaseManager of bancho.jar. */
@@ -199,75 +195,4 @@ public class DatabaseManager {
             + "ELSE (300 * n300 + 100 * n100 + 50 * n50) / (300 * (n300 + n100 + n50 + nmiss)) END "
             + "WHERE lazer_score = 0 AND n300 + n100 + nmiss > 0";
 
-    private void ensureScorePinsTable() {
-        String sql = "CREATE TABLE IF NOT EXISTS score_pins (" +
-                "score_id BIGINT NOT NULL PRIMARY KEY, " +
-                "user_id INT NOT NULL, " +
-                "pinned_order INT NOT NULL DEFAULT 0, " +
-                "created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, " +
-                "INDEX idx_score_pins_user (user_id)) DEFAULT CHARSET=utf8mb4";
-        try (Connection conn = getConnection(); Statement stmt = conn.createStatement()) {
-            stmt.executeUpdate(sql);
-        } catch (SQLException e) {
-            logger.warn("Could not check/create score_pins table: {}", e.getMessage());
-        }
-    }
-
-    private void ensureNotificationsTable() {
-        String sql = "CREATE TABLE IF NOT EXISTS lazer_notifications (" +
-                "id BIGINT AUTO_INCREMENT PRIMARY KEY, " +
-                "user_id INT NOT NULL, " +
-                "name VARCHAR(64) NOT NULL, " +
-                "category VARCHAR(32) NOT NULL DEFAULT 'system', " +
-                "details_json TEXT NOT NULL, " +
-                "is_read TINYINT(1) NOT NULL DEFAULT 0, " +
-                "created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, " +
-                "INDEX idx_lazer_notif_user (user_id, is_read, id)) DEFAULT CHARSET=utf8mb4";
-        try (Connection conn = getConnection(); Statement stmt = conn.createStatement()) {
-            stmt.executeUpdate(sql);
-        } catch (SQLException e) {
-            logger.warn("Could not check/create lazer_notifications table: {}", e.getMessage());
-        }
-    }
-
-    /** How often the replays of a player were watched, by month. bancho.jar counts here too. */
-    private void ensureReplayViews() throws SQLException {
-        try (Connection conn = getConnection(); Statement stmt = conn.createStatement()) {
-            stmt.executeUpdate("CREATE TABLE IF NOT EXISTS replay_views (user_id INT NOT NULL, month DATE NOT NULL, count INT NOT NULL DEFAULT 0, "
-                    + "PRIMARY KEY (user_id, month)) DEFAULT CHARSET=utf8mb4");
-        }
-    }
-
-    /** Accounts and clans are read with these columns, so without them the server must not start. */
-    void ensureColumn(String table, String column, String definition) throws SQLException {
-        try (Connection conn = getConnection();
-             Statement stmt = conn.createStatement();
-             ResultSet rs = conn.getMetaData().getColumns(conn.getCatalog(), null, table, column)) {
-            if (!rs.next()) {
-                try {
-                    stmt.executeUpdate("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition);
-                    logger.info("Added the column '{}' to the table {}", column, table);
-                } catch (SQLException e) {
-                    // bancho.jar adds the same ones and may have been faster: 1060 is "duplicate column name".
-                    if (e.getErrorCode() != 1060) throw e;
-                }
-            }
-        }
-    }
-
-    private void ensureUserAchievementsTimestamp() {
-        try (Connection conn = getConnection();
-             Statement stmt = conn.createStatement()) {
-            DatabaseMetaData meta = conn.getMetaData();
-            try (ResultSet rs = meta.getColumns(conn.getCatalog(), null, "user_achievements", "achieved_at")) {
-                if (!rs.next()) {
-                    logger.info("Adding 'achieved_at' column to user_achievements table...");
-                    stmt.executeUpdate("ALTER TABLE user_achievements ADD COLUMN achieved_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP");
-                    logger.info("'achieved_at' column added successfully.");
-                }
-            }
-        } catch (Exception e) {
-            logger.warn("Could not check/add user_achievements.achieved_at column: {}", e.getMessage());
-        }
-    }
 }
