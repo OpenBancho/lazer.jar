@@ -230,6 +230,11 @@ public class UserRepository {
         return 26931190829.0 + 100000000000.0 * (level - 100);
     }
 
+    private record SlowCount(int count, long until) {}
+
+    /** The first places of players with thousands of scores take a while to count, so those are remembered for five minutes. */
+    private final Map<String, SlowCount> slowFirsts = new java.util.concurrent.ConcurrentHashMap<>();
+
     public ScoreCounts findScoreCounts(int userId, int mode) {
         ScoreCounts counts = new ScoreCounts();
         String sqlBest = "SELECT COUNT(*) FROM scores WHERE userid = ? AND mode = ? AND status = 2 AND grade != 'F'";
@@ -259,12 +264,21 @@ public class UserRepository {
                     if (rs.next()) counts.recent = rs.getInt(1);
                 }
             }
-            try (PreparedStatement stmt = conn.prepareStatement(sqlFirsts)) {
-                stmt.setInt(1, userId);
-                stmt.setInt(2, mode);
-                try (ResultSet rs = stmt.executeQuery()) {
-                    if (rs.next()) counts.firsts = rs.getInt(1);
+            SlowCount known = slowFirsts.get(userId + ":" + mode);
+            if (known != null && known.until() > System.currentTimeMillis()) {
+                counts.firsts = known.count();
+            } else {
+                long start = System.currentTimeMillis();
+                try (PreparedStatement stmt = conn.prepareStatement(sqlFirsts)) {
+                    stmt.setInt(1, userId);
+                    stmt.setInt(2, mode);
+                    try (ResultSet rs = stmt.executeQuery()) {
+                        if (rs.next()) counts.firsts = rs.getInt(1);
+                    }
                 }
+                long now = System.currentTimeMillis();
+                slowFirsts.values().removeIf(count -> count.until() <= now);
+                if (now - start > 100) slowFirsts.put(userId + ":" + mode, new SlowCount(counts.firsts, now + 5 * 60 * 1000));
             }
             try (PreparedStatement stmt = conn.prepareStatement(sqlPinned)) {
                 stmt.setInt(1, userId);
