@@ -1,5 +1,6 @@
 package com.osuserverlist.lazer.handlers.users;
 
+import com.osuserverlist.lazer.handlers.beatmaps.DiscussionHandler;
 import com.osuserverlist.lazer.handlers.beatmaps.BeatmapSocialHandler;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -186,6 +187,8 @@ public class ProfileExtras {
                 }
             }
             root.put("rank_highest", ProfileNumbers.highestRank(conn, user.id, mode, stats == null ? null : stats.globalRank));
+            int kudosu = DiscussionHandler.kudosuOf(conn, user.id);
+            root.put("kudosu", Map.of("total", kudosu, "available", kudosu));
             root.put("daily_challenge_user_stats", ProfileNumbers.dailyChallenge(conn, user.id));
             root.put("matchmaking_stats", ProfileNumbers.matchmaking(conn, user.id));
             root.put("replays_watched_counts", ProfileNumbers.replaysWatched(conn, user.id));

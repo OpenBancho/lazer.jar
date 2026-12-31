@@ -170,7 +170,7 @@ public class DatabaseManager {
                     + "PRIMARY KEY (user_id, month)) DEFAULT CHARSET=utf8mb4");
             matchmaking.tables(conn, stmt);
             beatmaps.tables(stmt);
-        }));
+        }), new Change(2, "Beatmap discussions and kudosu", (conn, stmt) -> com.osuserverlist.lazer.handlers.beatmaps.DiscussionHandler.tables(stmt)));
     }
 
     /** Room for everything the game tells about a play, and for the whole accuracy. bancho.jar does the same, whichever starts first. */

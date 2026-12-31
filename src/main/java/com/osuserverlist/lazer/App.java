@@ -114,6 +114,7 @@ public class App {
         SoloScoreHandler soloScoreHandler = new SoloScoreHandler(authService, databaseManager, config, spectatorHub);
         ProfileExtras profileExtras = new ProfileExtras(databaseManager, authService);
         BeatmapSocialHandler beatmapSocialHandler = new BeatmapSocialHandler(authService, databaseManager);
+        DiscussionHandler discussionHandler = new DiscussionHandler(authService, databaseManager, config, notificationsHandler);
         ContentHandler contentHandler = new ContentHandler(authService, databaseManager, config);
         contentHandler.setNotificationsHandler(notificationsHandler);
         ScoreHandler scoreHandler = new ScoreHandler(authService, databaseManager, config);
@@ -273,13 +274,13 @@ public class App {
             javalinConfig.routes.get("/api/v2/users/{user_id}/beatmaps-passed", userExtrasHandler::handleBeatmapsPassed);
             javalinConfig.routes.get("/api/v2/users/{user_id}/scores/{type}", userScoresHandler);
             javalinConfig.routes.get("/api/v2/users/{user_id}/beatmapsets/{type}", userExtrasHandler::handleBeatmapsets);
-            javalinConfig.routes.get("/api/v2/users/{user_id}/kudosu", ctx -> ctx.json(java.util.Collections.emptyList()));
+            javalinConfig.routes.get("/api/v2/users/{user_id}/kudosu", discussionHandler::handleKudosuHistory);
             javalinConfig.routes.get("/api/v2/users/{user_id}/{ruleset}", userHandler);
 
             // Rankings & Leaderboards
             javalinConfig.routes.get("/api/v2/rankings/{ruleset}/{type}", rankingsHandler::handleGetRankings);
             javalinConfig.routes.get("/api/v2/rankings/{ruleset}/country", rankingsHandler::handleGetCountryRankings);
-            javalinConfig.routes.get("/api/v2/rankings/kudosu", rankingsHandler::handleGetKudosuRankings);
+            javalinConfig.routes.get("/api/v2/rankings/kudosu", discussionHandler::handleKudosuRanking);
             javalinConfig.routes.get("/api/v2/rankings/{ruleset}/spotlight", rankingsHandler::handleGetRankings);
             javalinConfig.routes.get("/api/v2/rankings/{ruleset}/spotlights", rankingsHandler::handleGetRankings);
             javalinConfig.routes.get("/api/v2/spotlights", rankingsHandler::handleGetSpotlights);
@@ -291,6 +292,12 @@ public class App {
             javalinConfig.routes.put("/beatmap-submission/beatmapsets", beatmapSubmissionHandler::handleStart);
             javalinConfig.routes.put("/beatmap-submission/beatmapsets/{id}", beatmapSubmissionHandler::handleUpload);
             javalinConfig.routes.patch("/beatmap-submission/beatmapsets/{id}", beatmapSubmissionHandler::handleUpload);
+            javalinConfig.routes.get("/api/v2/beatmapsets/discussions", discussionHandler::handleList);
+            javalinConfig.routes.post("/api/v2/beatmapsets/discussions", discussionHandler::handlePost);
+            javalinConfig.routes.put("/api/v2/beatmapsets/discussions/{discussion}", discussionHandler::handleEdit);
+            javalinConfig.routes.delete("/api/v2/beatmapsets/discussions/{discussion}", discussionHandler::handleDelete);
+            javalinConfig.routes.post("/api/v2/beatmapsets/discussions/{discussion}/kudosu", discussionHandler::handleKudosu);
+            javalinConfig.routes.delete("/api/v2/beatmapsets/discussions/{discussion}/kudosu", discussionHandler::handleKudosu);
             javalinConfig.routes.get("/api/v2/beatmapsets/search", beatmapHandler::handleSearchBeatmapsets);
             javalinConfig.routes.get("/api/v2/beatmapsets/{beatmapset_id}/download", beatmapHandler::handleDownloadBeatmapset);
             javalinConfig.routes.get("/d/{id}", beatmapHandler::handleLegacyDownload);

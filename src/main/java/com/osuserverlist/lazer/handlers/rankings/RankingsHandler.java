@@ -182,14 +182,6 @@ public class RankingsHandler {
         ctx.json(resp);
     }
 
-    public void handleGetKudosuRankings(@NotNull Context ctx) {
-        Map<String, Object> resp = new LinkedHashMap<>();
-        resp.put("cursor", null);
-        resp.put("total", 0);
-        resp.put("ranking", Collections.emptyList());
-        ctx.status(200).json(resp);
-    }
-
     public void handleGetSpotlights(@NotNull Context ctx) {
         Map<String, Object> resp = new LinkedHashMap<>();
         try {
