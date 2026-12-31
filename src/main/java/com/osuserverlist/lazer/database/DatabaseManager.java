@@ -9,6 +9,7 @@ import org.slf4j.LoggerFactory;
 import redis.clients.jedis.JedisPool;
 
 import java.util.List;
+import java.util.Map;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.ResultSet;
@@ -116,6 +117,22 @@ public class DatabaseManager {
             throw new SQLException("DatabaseManager is not initialized or datasource is null");
         }
         return dataSource.getConnection();
+    }
+
+    /** Whether the database and Redis answer. */
+    public Map<String, Boolean> health() {
+        boolean database = false, redis = false;
+        try (Connection conn = getConnection()) {
+            database = conn.isValid(3);
+        } catch (SQLException e) {
+            logger.warn("The database does not answer: {}", e.getMessage());
+        }
+        try (redis.clients.jedis.Jedis jedis = jedisPool.getResource()) {
+            redis = "PONG".equals(jedis.ping());
+        } catch (RuntimeException e) {
+            logger.warn("Redis does not answer: {}", e.getMessage());
+        }
+        return Map.of("database", database, "redis", redis);
     }
 
     public void close() {

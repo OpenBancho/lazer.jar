@@ -164,6 +164,8 @@ public class App {
                 cors.addRule(rule -> allowOrigins(rule, dotenv.get("CORS_ORIGINS", ""), config.level, config.domain));
             });
             javalinConfig.requestLogger.http((ctx, ms) -> {
+                // Docker asks this every ten seconds.
+                if (ctx.path().equals("/health") && ctx.statusCode() == 200) return;
                 logger.info("{} {} -> {} ({} ms)", ctx.method(), ctx.path(), ctx.status(), ms);
             });
 
@@ -176,6 +178,13 @@ public class App {
                         onlineManager.markUserActive(tokenData.userId);
                     }
                 }
+            });
+
+            // 200 when the server can work, 503 when the database or Redis does not answer.
+            javalinConfig.routes.get("/health", ctx -> {
+                Map<String, Boolean> parts = databaseManager.health();
+                ctx.header("Cache-Control", "no-store");
+                ctx.status(parts.containsValue(false) ? 503 : 200).json(parts);
             });
 
             // Health & Info
