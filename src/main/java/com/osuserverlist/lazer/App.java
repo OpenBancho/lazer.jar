@@ -124,6 +124,7 @@ public class App {
         BeatmapPackHandler beatmapPackHandler = new BeatmapPackHandler(authService, databaseManager, beatmapHandler);
         UserExtrasHandler userExtrasHandler = new UserExtrasHandler(authService, databaseManager, beatmapHandler, beatmapSocialHandler, config);
         RankingsHandler rankingsHandler = new RankingsHandler(databaseManager, config, authService);
+        rankingsHandler.setPacks(beatmapPackHandler);
         SearchHandler searchHandler = new SearchHandler(databaseManager, onlineManager, config);
         com.osuserverlist.lazer.multiplayer.MultiplayerManager multiplayerManager = new com.osuserverlist.lazer.multiplayer.MultiplayerManager(databaseManager);
         chatHandler.setMultiplayerManager(multiplayerManager);
@@ -483,6 +484,8 @@ public class App {
             javalinConfig.routes.delete("/api/v2/comments/{comment}", contentHandler::handleCommentDelete);
             javalinConfig.routes.post("/api/v2/comments/{comment}/vote", contentHandler::handleCommentVote);
             javalinConfig.routes.delete("/api/v2/comments/{comment}/vote", contentHandler::handleCommentVote);
+            javalinConfig.routes.post("/api/v2/comments/{comment}/pin", contentHandler::handleCommentPin);
+            javalinConfig.routes.delete("/api/v2/comments/{comment}/pin", contentHandler::handleCommentPin);
             javalinConfig.routes.get("/api/v2/news", contentHandler::handleNewsList);
             javalinConfig.routes.put("/api/v2/news", contentHandler::handleNewsPut);
             javalinConfig.routes.get("/api/v2/news/{news}", contentHandler::handleNewsGet);

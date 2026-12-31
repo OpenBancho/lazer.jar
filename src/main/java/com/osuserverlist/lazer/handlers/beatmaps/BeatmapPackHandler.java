@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.osuserverlist.lazer.auth.AuthService;
 import com.osuserverlist.lazer.database.DatabaseManager;
 import com.osuserverlist.lazer.models.BeatmapRecord;
+import com.osuserverlist.shared.database.DatabaseChanges;
 import io.javalin.http.Context;
 import org.jetbrains.annotations.NotNull;
 import org.slf4j.Logger;
@@ -46,6 +47,8 @@ public class BeatmapPackHandler {
         };
         try (Connection conn = db.getConnection(); Statement st = conn.createStatement()) {
             for (String sql : ddl) st.executeUpdate(sql);
+            DatabaseChanges.addColumn(conn, st, "beatmap_packs", "starts_at", "DATE NULL");
+            DatabaseChanges.addColumn(conn, st, "beatmap_packs", "ends_at", "DATE NULL");
         } catch (SQLException e) {
             logger.warn("Could not create beatmap pack tables: {}", e.getMessage());
         }
@@ -61,6 +64,9 @@ public class BeatmapPackHandler {
         m.put("tag", rs.getString("tag"));
         m.put("url", rs.getString("url"));
         m.put("type", rs.getString("type"));
+        // Only a chart has these: what is played on its maps in between counts.
+        m.put("starts_at", rs.getString("starts_at"));
+        m.put("ends_at", rs.getString("ends_at"));
         return m;
     }
 
@@ -85,6 +91,14 @@ public class BeatmapPackHandler {
         out.put("beatmap_packs", packs);
         out.put("cursor_string", null);
         ctx.json(out);
+    }
+
+    private static boolean isDay(String text) {
+        try {
+            return java.time.LocalDate.parse(text) != null;
+        } catch (java.time.format.DateTimeParseException e) {
+            return false;
+        }
     }
 
     /** GET /beatmaps/packs/{tag} */
@@ -114,15 +128,19 @@ public class BeatmapPackHandler {
             ctx.status(500).json(Map.of("error", "Database error"));
             return;
         }
+        pack.put("beatmapsets", sets(setIds));
+        // Every set of the pack, also those this server has no map of: an editor must not lose them.
+        pack.put("beatmapset_ids", setIds);
+        ctx.json(pack);
+    }
+
+    public List<Map<String, Object>> sets(List<Integer> setIds) {
         List<Map<String, Object>> sets = new ArrayList<>();
         for (int setId : setIds) {
             List<BeatmapRecord> maps = db.beatmaps().findBeatmapsBySetId(setId);
             if (!maps.isEmpty()) sets.add(beatmapHandler.formatBeatmapset(setId, maps));
         }
-        pack.put("beatmapsets", sets);
-        // Every set of the pack, also those this server has no map of: an editor must not lose them.
-        pack.put("beatmapset_ids", setIds);
-        ctx.json(pack);
+        return sets;
     }
 
     /** GET /beatmaps/packs/{tag}/download -- redirects to the pack archive */
@@ -169,12 +187,19 @@ public class BeatmapPackHandler {
             ctx.status(422).json(Map.of("error", "name, author or url is too long"));
             return;
         }
+        String starts = b.path("starts_at").asText("");
+        String ends = b.path("ends_at").asText("");
+        if (type.equals("chart") && !(isDay(starts) && isDay(ends) && starts.compareTo(ends) <= 0)) {
+            ctx.status(422).json(Map.of("error", "a chart needs a first and a last day"));
+            return;
+        }
         try (Connection conn = db.getConnection()) {
             conn.setAutoCommit(false);
             try (PreparedStatement st = conn.prepareStatement(
-                    "INSERT INTO beatmap_packs (tag, name, author, url, type, ruleset_id, no_diff_reduction) VALUES (?,?,?,?,?,?,?) "
+                    "INSERT INTO beatmap_packs (tag, name, author, url, type, ruleset_id, no_diff_reduction, starts_at, ends_at) VALUES (?,?,?,?,?,?,?,?,?) "
                             + "ON DUPLICATE KEY UPDATE name = VALUES(name), author = VALUES(author), url = VALUES(url), type = VALUES(type), "
-                            + "ruleset_id = VALUES(ruleset_id), no_diff_reduction = VALUES(no_diff_reduction)")) {
+                            + "ruleset_id = VALUES(ruleset_id), no_diff_reduction = VALUES(no_diff_reduction), "
+                            + "starts_at = VALUES(starts_at), ends_at = VALUES(ends_at)")) {
                 st.setString(1, tag);
                 st.setString(2, name);
                 st.setString(3, author);
@@ -182,6 +207,8 @@ public class BeatmapPackHandler {
                 st.setString(5, type);
                 if (b.hasNonNull("ruleset_id")) st.setInt(6, b.get("ruleset_id").asInt()); else st.setNull(6, Types.TINYINT);
                 st.setBoolean(7, b.path("no_diff_reduction").asBoolean(false));
+                st.setString(8, type.equals("chart") ? starts : null);
+                st.setString(9, type.equals("chart") ? ends : null);
                 st.executeUpdate();
             }
             if (b.has("beatmapset_ids")) {

@@ -1,6 +1,8 @@
 package com.osuserverlist.lazer.handlers.rankings;
 
+import com.osuserverlist.lazer.database.ChartRepository;
 import com.osuserverlist.lazer.database.RankingRepository;
+import com.osuserverlist.lazer.handlers.beatmaps.BeatmapPackHandler;
 
 import com.osuserverlist.lazer.handlers.users.UserResponseBuilder;
 
@@ -8,11 +10,13 @@ import com.osuserverlist.lazer.auth.AuthService;
 import com.osuserverlist.lazer.config.ServerConfig;
 import com.osuserverlist.lazer.database.DatabaseManager;
 import com.osuserverlist.lazer.models.User;
+import com.osuserverlist.lazer.models.UserStatistics;
 import io.javalin.http.Context;
 import org.jetbrains.annotations.NotNull;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.sql.SQLException;
 import java.util.*;
 
 public class RankingsHandler {
@@ -48,12 +52,7 @@ public class RankingsHandler {
         }
 
         if ("spotlight".equalsIgnoreCase(typeParam) || "spotlights".equalsIgnoreCase(typeParam) || "charts".equalsIgnoreCase(typeParam)) {
-            Map<String, Object> resp = new LinkedHashMap<>();
-            resp.put("cursor", null);
-            resp.put("total", 0);
-            resp.put("ranking", Collections.emptyList());
-            resp.put("spotlight", null);
-            ctx.status(200).json(resp);
+            handleChart(ctx, mode);
             return;
         }
 
@@ -193,7 +192,62 @@ public class RankingsHandler {
 
     public void handleGetSpotlights(@NotNull Context ctx) {
         Map<String, Object> resp = new LinkedHashMap<>();
-        resp.put("spotlights", Collections.emptyList());
+        try {
+            resp.put("spotlights", databaseManager.charts().charts().stream().map(chart -> chartOf(chart, null)).toList());
+        } catch (SQLException e) {
+            logger.error("The charts could not be read: {}", e.getMessage());
+            resp.put("spotlights", Collections.emptyList());
+        }
         ctx.status(200).json(resp);
+    }
+
+    private static Map<String, Object> chartOf(ChartRepository.Chart chart, Integer participants) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("id", chart.id());
+        out.put("name", chart.name());
+        out.put("type", "theme");
+        out.put("mode_specific", chart.ruleset() != null);
+        out.put("start_date", chart.startsAt() + "T00:00:00Z");
+        out.put("end_date", chart.endsAt() + "T23:59:59Z");
+        out.put("participant_count", participants);
+        out.put("tag", chart.tag());
+        return out;
+    }
+
+    /** GET /rankings/{ruleset}/charts?spotlight=&filter=all|friends */
+    private void handleChart(Context ctx, int mode) {
+        int friendsOf = 0;
+        if ("friends".equalsIgnoreCase(ctx.queryParam("filter"))) {
+            User caller = authService == null ? null : authService.caller(ctx);
+            friendsOf = caller == null ? 0 : caller.id;
+        }
+        try {
+            List<ChartRepository.Chart> charts = databaseManager.charts().charts();
+            String wanted = ctx.queryParam("spotlight");
+            ChartRepository.Chart chart = charts.stream().filter(one -> wanted == null || wanted.equals(String.valueOf(one.id())) || wanted.equals(one.tag()))
+                    .findFirst().orElse(null);
+            Map<String, Object> resp = new LinkedHashMap<>();
+            List<Map<String, Object>> ranking = new ArrayList<>();
+            if (chart != null) {
+                List<UserStatistics> places = databaseManager.charts().ranking(chart.tag(), mode, friendsOf);
+                Map<Integer, User> users = databaseManager.users().findUsersByIds(places.stream().map(one -> one.id).toList());
+                for (UserStatistics place : places) {
+                    ranking.add(UserResponseBuilder.formatRankingUser(users.get(place.id), place, mode, place.globalRank, config));
+                }
+            }
+            resp.put("ranking", ranking);
+            resp.put("spotlight", chart == null ? null : chartOf(chart, databaseManager.charts().participants(chart.tag(), mode)));
+            resp.put("beatmapsets", chart == null || packs == null ? List.of() : packs.sets(chart.setIds()));
+            ctx.json(resp);
+        } catch (SQLException e) {
+            logger.error("A chart could not be read: {}", e.getMessage());
+            ctx.status(500).json(Map.of("error", "Database error"));
+        }
+    }
+
+    private BeatmapPackHandler packs;
+
+    public void setPacks(BeatmapPackHandler packs) {
+        this.packs = packs;
     }
 }

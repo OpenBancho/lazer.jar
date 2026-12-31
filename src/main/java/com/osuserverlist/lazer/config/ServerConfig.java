@@ -127,7 +127,21 @@ public class ServerConfig {
 
     /** What is empty stays as it is in .env. */
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public record Behaviour(String clientMode, String directSearch) {
+    public record Behaviour(String clientMode, String directSearch, String oldestVersion) {
+    }
+
+    /**
+     * What to tell a client that is older than the staff allows, or null when it may stay.
+     *
+     * @param sent the x-api-version of the game, 20260818 for version 2026.818. Without one it is not the game that asks
+     */
+    public String outdated(String sent) {
+        String oldest = customization.lazer() == null ? null : customization.lazer().oldestVersion();
+        if (oldest == null || !oldest.matches("\\d{4}\\.\\d{3,4}") || sent == null || !sent.matches("\\d{8}")) {
+            return null;
+        }
+        int least = Integer.parseInt(oldest.substring(0, 4)) * 10000 + Integer.parseInt(oldest.substring(5));
+        return Integer.parseInt(sent) >= least ? null : "Your game is too old for this server. Please update to version " + oldest + " or newer.";
     }
 
     /** Replaced as a whole while requests are being answered. */

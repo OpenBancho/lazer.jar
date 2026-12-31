@@ -35,6 +35,7 @@ public class DatabaseManager {
     private final BeatmapRepository beatmaps;
     private final ScoreRepository scores;
     private final RankingRepository rankings;
+    private final ChartRepository charts = new ChartRepository(this);
     private final MatchmakingRepository matchmaking;
     private final PluginHost plugins;
 
@@ -51,6 +52,7 @@ public class DatabaseManager {
     public BeatmapRepository beatmaps() { return beatmaps; }
     public ScoreRepository scores() { return scores; }
     public RankingRepository rankings() { return rankings; }
+    public ChartRepository charts() { return charts; }
     public MatchmakingRepository matchmaking() { return matchmaking; }
     public PluginHost plugins() { return plugins; }
 

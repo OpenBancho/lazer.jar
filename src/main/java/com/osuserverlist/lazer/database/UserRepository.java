@@ -101,6 +101,12 @@ public class UserRepository {
     }
 
     /** Several accounts with one query, by their id. */
+    public Map<Integer, User> findUsersByIds(Collection<Integer> ids) throws SQLException {
+        try (Connection conn = db.getConnection()) {
+            return findUsersByIds(conn, ids);
+        }
+    }
+
     public Map<Integer, User> findUsersByIds(Connection conn, Collection<Integer> ids) throws SQLException {
         Map<Integer, User> users = new LinkedHashMap<>();
         if (ids.isEmpty()) return users;

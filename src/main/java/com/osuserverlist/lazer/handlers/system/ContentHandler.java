@@ -586,6 +586,8 @@ public class ContentHandler {
         return s == null ? "" : s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br>");
     }
 
+    private static final int MAX_PINNED = 5;
+
     /** Comments of restricted players are not shown, and neither are they counted. */
     private static final String PUBLIC_AUTHOR = " JOIN users a ON a.id = c.user_id AND (a.priv & 3) = 3 ";
     private static final String COMMENT_SELECT = "SELECT c.*, (SELECT COUNT(*) FROM lazer_comments r JOIN users ra ON ra.id = r.user_id AND (ra.priv & 3) = 3 "
@@ -692,6 +694,17 @@ public class ContentHandler {
                     rs.next();
                     out.put("total", rs.getInt(1));
                     out.put("top_level_count", rs.getInt(2));
+                }
+            }
+            // The game puts these on top and leaves out the second copy further down.
+            if (parent == null && !args.isEmpty() && intParam(ctx, "page", 1, 1_000_000) == 1) {
+                Map<String, Object> pinned = bundle(conn, target + level + " AND c.pinned = 1 AND c.deleted_at IS NULL", levelArgs,
+                        viewer == null ? 0 : viewer.id, MAX_PINNED, 1, "new");
+                out.put("pinned_comments", pinned.get("comments"));
+                for (String list : List.of("users", "user_votes")) {
+                    Set<Object> both = new LinkedHashSet<>((List<?>) out.get(list));
+                    both.addAll((List<?>) pinned.get(list));
+                    out.put(list, new ArrayList<>(both));
                 }
             }
             ctx.json(out);
@@ -871,6 +884,37 @@ public class ContentHandler {
             try (PreparedStatement st = conn.prepareStatement("UPDATE lazer_comments SET deleted_at = NOW() WHERE id = ?")) {
                 st.setLong(1, id);
                 st.executeUpdate();
+            }
+            ctx.json(bundle(conn, id, user.id));
+        } catch (SQLException e) {
+            ctx.status(500).json(Map.of("error", "Database error"));
+        }
+    }
+
+    /** POST /comments/{comment}/pin and DELETE (staff): puts it above the others */
+    public void handleCommentPin(@NotNull Context ctx) {
+        User user = authService.requireSpeaker(ctx);
+        if (user == null) return;
+        if ((user.privileges & AuthService.STAFF_MASK) == 0) {
+            ctx.status(403).json(Map.of("error", "Only staff can pin a comment"));
+            return;
+        }
+        boolean pin = "POST".equalsIgnoreCase(ctx.method().name());
+        long id = commentId(ctx);
+        try (Connection conn = db.getConnection()) {
+            // Replies stay below what they answer.
+            try (PreparedStatement st = conn.prepareStatement("UPDATE lazer_comments c JOIN (SELECT COUNT(*) AS n FROM lazer_comments o JOIN lazer_comments t "
+                    + "ON t.id = ? AND o.commentable_type = t.commentable_type AND o.commentable_id = t.commentable_id WHERE o.pinned = 1) p "
+                    + "SET c.pinned = ? WHERE c.id = ? AND c.parent_id IS NULL AND c.deleted_at IS NULL AND (? = 0 OR p.n < ?)")) {
+                st.setLong(1, id);
+                st.setBoolean(2, pin);
+                st.setLong(3, id);
+                st.setBoolean(4, pin);
+                st.setInt(5, MAX_PINNED);
+                if (st.executeUpdate() == 0) {
+                    ctx.status(422).json(Map.of("error", "Only " + MAX_PINNED + " comments can be pinned, and no replies"));
+                    return;
+                }
             }
             ctx.json(bundle(conn, id, user.id));
         } catch (SQLException e) {

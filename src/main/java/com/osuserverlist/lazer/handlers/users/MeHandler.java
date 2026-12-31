@@ -44,6 +44,13 @@ public class MeHandler implements Handler {
             return;
         }
 
+        // The game asks for this first after logging in, and shows the answer in the login window.
+        String outdated = config.outdated(ctx.header("x-api-version"));
+        if (outdated != null) {
+            ctx.status(403).json(Map.of("error", outdated));
+            return;
+        }
+
         String token = authHeader.substring(7).trim();
         TokenStore.TokenData tokenData = authService.resolveUnverifiedToken(token);
         if (tokenData == null) {
