@@ -32,12 +32,15 @@ RUN apt-get update && \
         libicu78 \
     && rm -rf /var/lib/apt/lists/*
 
-RUN mkdir -p logs data/replays
+RUN mkdir -p logs data/replays plugins
 
 COPY --from=build /app/build/libs/lazer-jar-1.0.0-all.jar ./lazer.jar
+
+RUN groupadd --gid 10001 app && useradd --uid 10001 --gid app --home-dir /tmp --no-create-home --shell /usr/sbin/nologin app
+COPY --chmod=755 docker-entrypoint.sh /docker-entrypoint.sh
 
 ENV JAVA_OPTS="--enable-native-access=ALL-UNNAMED"
 ENV JAVA_XMS=256m
 ENV JAVA_XMX=1024m
 
-ENTRYPOINT ["sh", "-c", "exec java -Xms${JAVA_XMS} -Xmx${JAVA_XMX} ${JAVA_OPTS} -jar lazer.jar"]
+ENTRYPOINT ["/docker-entrypoint.sh"]
